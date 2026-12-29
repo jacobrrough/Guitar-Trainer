@@ -94,6 +94,15 @@ export async function peekProfile(instrument: InstrumentId = 'guitar'): Promise<
   return (await db.profile.get(profileIdFor(instrument))) ?? defaultProfile(Date.now(), instrument)
 }
 
+/**
+ * Whether a learner of this instrument is stored on the device: the profile row itself, which a set-up
+ * or the first load writes. `peekProfile` cannot tell: it hands back a default where there is no row.
+ * For what must not write over a learner (the seeded learners of the hidden check page).
+ */
+export async function profileStored(instrument: InstrumentId = 'guitar'): Promise<boolean> {
+  return (await db.profile.get(profileIdFor(instrument))) !== undefined
+}
+
 export async function saveProfile(profile: Profile): Promise<void> {
   await db.profile.put(profile)
 }
@@ -383,12 +392,26 @@ export async function markSessionDay(date: string, instrument: InstrumentId = 'g
 }
 
 /**
+ * What a song row remembers of the learner's playing: the best run of each level, how often the song was
+ * played, and the level and speed played last. The song page and the library read these from the row,
+ * not from the runs ("Sung 4 times", "Best so far", the level a song opens on).
+ */
+type SongMemory = Pick<SongRecord, 'bestScores' | 'playCount' | 'lastLevel' | 'lastSpeed'>
+
+/**
  * A row of the song table as a backup names it. A backup holds no songs, and song progress names a song
  * by the number of its row, which only the device that gave the number can read. So the backup lists
  * what each number was, and the import finds the same song among the rows of the device it lands on
  * (`songsOnThisDevice`).
+ *
+ * For a bundled song the entry also says what the row remembered (`SongMemory`), and the import puts
+ * that on the row the song has here (`memoriesToPutBack`). Without it a restore after a reset of
+ * singing, or on a new phone, brought the runs and the song items back and left the song page saying
+ * "not sung yet". A song the learner brought carries none: its row is on the device that holds it, with
+ * everything it remembers, or the song is not there at all. A file from before backups carried it has
+ * none either, and is read as it was.
  */
-export interface SongRef {
+export interface SongRef extends Partial<SongMemory> {
   /** The row number on the device that wrote the backup. */
   id: number
   /** A bundled song: the id it has in every copy of the app. Absent for a song the learner brought. */
@@ -402,12 +425,18 @@ export interface SongRef {
   createdAt?: number
 }
 
-function refOf(song: Pick<SongRecord, 'id' | 'builtinId' | 'instrument' | 'createdAt'>): SongRef {
+/** What a stored row remembers. A row from the first builds may lack a field: it reads as a song never played. */
+function memoryOf(song: Partial<SongMemory>): SongMemory {
+  return { bestScores: song.bestScores ?? {}, playCount: song.playCount ?? 0, lastLevel: song.lastLevel ?? null, lastSpeed: song.lastSpeed ?? 1 }
+}
+
+function refOf(song: Pick<SongRecord, 'id' | 'builtinId' | 'instrument' | 'createdAt'> & Partial<SongMemory>): SongRef {
   return {
     id: song.id,
     ...(song.builtinId !== undefined ? { builtinId: song.builtinId } : {}),
     ...(song.instrument !== undefined ? { instrument: song.instrument } : {}),
     ...(song.createdAt !== undefined ? { createdAt: song.createdAt } : {}),
+    ...(song.builtinId !== undefined ? memoryOf(song) : {}),
   }
 }
 
@@ -422,8 +451,9 @@ async function songRefs(): Promise<SongRef[]> {
  * Version 2 holds both instruments. It is the version 1 object as it always was, guitar profile included,
  * with `profiles` beside it: every profile row, the singing one among them.
  *
- * `songIndex` says which song each song number in the rows meant (`SongRef`). The version stays 2: a copy
- * of the app from before the index reads the file as it always did, and a file without it is read as ever.
+ * `songIndex` says which song each song number in the rows meant and, for a bundled song, what its row
+ * remembered of the learner (`SongRef`). The version stays 2: a copy of the app from before the index
+ * reads the file as it always did, and a file without it is read as ever.
  * Should the song table not be readable, the backup is written without the list: a learner who cannot
  * open a song must still be able to save everything else, as they could before backups listed songs.
  */
@@ -617,6 +647,67 @@ async function mendCourse(profile: Profile, instrument: InstrumentId): Promise<v
   await initialiseCourse(courseFor(instrument).map((l) => l.id), Date.now(), profileIdFor(instrument))
 }
 
+/**
+ * What an entry of a backup's list says its song remembered, or nothing when it does not say so in
+ * full. A file is only a file: an entry with a count that is no count, or a best run that is no run, is
+ * read as an entry from before backups carried this, and the row here stays as it is. Nothing is taken
+ * in part, so a row never ends up with the plays of one device and the best runs of another.
+ */
+function memoryIn(ref: SongRef): SongMemory | undefined {
+  const { bestScores, playCount, lastLevel, lastSpeed } = ref
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
+  if (!bestScores || typeof bestScores !== 'object' || Array.isArray(bestScores)) return undefined
+  if (!Object.values(bestScores).every((run) => !!run && typeof run === 'object')) return undefined
+  if (!count(playCount) || !(lastLevel === null || count(lastLevel)) || !count(lastSpeed) || lastSpeed === 0) return undefined
+  return { bestScores, playCount, lastLevel, lastSpeed }
+}
+
+/** Whether a memory holds anything: a song never played remembers nothing worth fetching a song for. */
+function remembersSomething(memory: SongMemory): boolean {
+  return memory.playCount > 0 || memory.lastLevel !== null || Object.keys(memory.bestScores).length > 0
+}
+
+/**
+ * The song rows of this device that an import has to write, each with what the backup says its song
+ * remembered. `index` is the backup's list of songs, `here` the song rows of this device, and `sides`
+ * the instruments the import replaces (a guitar backup leaves the songs to sing as they are).
+ *
+ * - Only bundled songs, found by the bundled id: the first row listed there, on the first row here,
+ *   which is the row every other part of the app finds by that id.
+ * - The backup wins over what the row holds, as it does for every training row: after an import the
+ *   song page shows what its song items say.
+ * - A row that already says the same is not named. A guitar song carries its sound, megabytes of it,
+ *   and writing a row writes all of it.
+ * - A song to sing that the list does not name is made as new, where the import replaces the singing.
+ *   The list names every song row of the device that wrote it, so the learner the file holds never
+ *   sang that song, and the singer who did is taken away by this import. The usual case is a backup
+ *   without singing put in on a device that sings: the question before it says the singing progress
+ *   here will be gone, and left on the row a song still said "Sung 7 times" to a singer who starts
+ *   again from the set-up. A reset of singing does the same (`forgetSungResults`). A song the list
+ *   names without saying what it remembered is left alone, and so is every guitar song the list does
+ *   not name: a guitar song keeps what it remembers through every reset.
+ */
+function memoriesToPutBack(index: SongRef[], here: SongRef[], sides: InstrumentId[]): Array<{ id: number; memory: SongMemory }> {
+  const rowHere = new Map<string, SongRef>()
+  for (const ref of here) if (ref.builtinId !== undefined && !rowHere.has(ref.builtinId)) rowHere.set(ref.builtinId, ref)
+  const seen = new Set<string>()
+  const out: Array<{ id: number; memory: SongMemory }> = []
+  for (const ref of index) {
+    if (ref.builtinId === undefined || seen.has(ref.builtinId)) continue
+    seen.add(ref.builtinId)
+    const memory = memoryIn(ref)
+    const row = rowHere.get(ref.builtinId)
+    if (!memory || !row || !sides.includes(instrumentOf(ref)) || instrumentOf(row) !== instrumentOf(ref)) continue
+    if (JSON.stringify(memoryOf(row)) !== JSON.stringify(memory)) out.push({ id: row.id, memory })
+  }
+  if (!sides.includes('voice')) return out
+  for (const row of here) {
+    if (row.builtinId === undefined || seen.has(row.builtinId) || instrumentOf(row) !== 'voice') continue
+    if (remembersSomething(memoryOf(row))) out.push({ id: row.id, memory: memoryOf({}) })
+  }
+  return out
+}
+
 /** Where a song of a backup is on this device: the number of its row here, or nothing when the song is not here. */
 type SongPlace = (id: number) => number | undefined
 
@@ -769,11 +860,18 @@ function rowsTaken(backup: Backup): BackupRows {
   return backup.version === 1 ? rowsOfSide(backup, 'guitar') : backup
 }
 
+/** The instruments an import replaces: both for a version 2 file, the guitar alone for a version 1 file. */
+function sidesTaken(backup: Backup): InstrumentId[] {
+  return backup.version === 1 ? ['guitar'] : ['guitar', 'voice']
+}
+
 /**
- * The bundled songs the progress in a backup hangs on: the songs its rows name, out of its own list.
- * They have to be on the device before the import, or their rows find no song here and are left out
- * (`restoreBackup` in the Settings helpers sees to it). Nothing for a file without the list. Nothing
- * either for a file that cannot be read: the import says what is the matter with it.
+ * The bundled songs the progress in a backup hangs on, out of its own list: the songs its rows name,
+ * and the songs whose rows remembered something (`SongMemory`), named by a row or not. They have to be
+ * on the device before the import, or their rows find no song here and are left out, and what a song
+ * remembered has no row to go to (`restoreBackup` in the Settings helpers sees to it). Nothing for a
+ * file without the list. Nothing either for a file that cannot be read: the import says what is the
+ * matter with it.
  */
 export function songsBackupNeeds(json: string): Array<SongRef & { builtinId: string }> {
   let backup: Backup
@@ -788,7 +886,12 @@ export function songsBackupNeeds(json: string): Array<SongRef & { builtinId: str
     named.add(id)
     return id
   })
-  return backup.songIndex.filter((ref): ref is SongRef & { builtinId: string } => ref.builtinId !== undefined && named.has(ref.id))
+  const sides = sidesTaken(backup)
+  const remembers = (ref: SongRef): boolean => {
+    const memory = memoryIn(ref)
+    return !!memory && remembersSomething(memory) && sides.includes(instrumentOf(ref))
+  }
+  return backup.songIndex.filter((ref): ref is SongRef & { builtinId: string } => ref.builtinId !== undefined && (named.has(ref.id) || remembers(ref)))
 }
 
 /**
@@ -802,6 +905,13 @@ export function songsBackupNeeds(json: string): Array<SongRef & { builtinId: str
  * on a song goes to the row that song has here, and what belongs to a song that is not here is left out
  * rather than handed to the song that holds its number (`withSongsPlaced`). A file without the list is
  * taken number for number, as it always was.
+ *
+ * The same list says what each bundled song remembered (best runs, plays, the level played last), and
+ * that goes back on the song's row here, in the same transaction as everything else
+ * (`memoriesToPutBack`). A song to sing the list does not name is made as new there too, where the
+ * singing is replaced: nobody the file holds sang it. This is all an import writes on a song row, and
+ * only on a row that says something else: for a file without the list, or one made on this device a
+ * moment ago, the song table is read and not written, as before.
  * The numbers returned are the rows that were put in.
  */
 export async function importTrainingData(json: string): Promise<{ attempts: number; skills: number }> {
@@ -810,8 +920,11 @@ export async function importTrainingData(json: string): Promise<{ attempts: numb
   const taken = rowsTaken(backup)
   // The stamps first: the side of a session without one is read from its blocks, and a song block may be taken out below.
   const stamped: BackupRows = { ...taken, sessions: stampedSessions(taken.sessions) }
-  const rows = backup.songIndex ? withSongsPlaced(stamped, songsOnThisDevice(backup.songIndex, await songRefs())) : stamped
-  await db.transaction('rw', TRAINING_TABLES, async () => {
+  const here = backup.songIndex ? await songRefs() : []
+  const rows = backup.songIndex ? withSongsPlaced(stamped, songsOnThisDevice(backup.songIndex, here)) : stamped
+  const remembered = backup.songIndex ? memoriesToPutBack(backup.songIndex, here, sidesTaken(backup)) : []
+  await db.transaction('rw', remembered.length > 0 ? [...TRAINING_TABLES, db.songs] : TRAINING_TABLES, async () => {
+    for (const { id, memory } of remembered) await db.songs.update(id, memory)
     if (guitarOnly) {
       await deleteSide('guitar')
       await addBesideTheOtherSide(rows)
@@ -845,8 +958,10 @@ function forgetSungResults(): Promise<unknown> {
  * Deletes the training data of one instrument and leaves the other's alone, or of both when none is named.
  *
  * A reset that takes the singing takes what the sung songs remember with it (`forgetSungResults`): a
- * song to sing cannot be deleted, so nothing else would ever clear it. Only a reset does this. An import
- * leaves every song row alone, and a reset of the guitar never opens the song table.
+ * song to sing cannot be deleted, so nothing else would ever clear it. A reset of the guitar never opens
+ * the song table. An import puts back what the backup says the bundled songs remembered, which is how
+ * a backup made before the reset undoes it, and makes as new only a song to sing that the backup does
+ * not list (`memoriesToPutBack`).
  */
 export async function resetTrainingData(instrument?: InstrumentId): Promise<void> {
   if (instrument === 'guitar') {

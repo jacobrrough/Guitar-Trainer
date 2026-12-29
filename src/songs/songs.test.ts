@@ -16,6 +16,13 @@ import { installBackupSongs, refreshRenderedAudio } from './refresh'
 import { VOCAL_SONGS } from './vocal'
 import { installVocalSongs, vocalSongRecord } from './vocal/install'
 
+/**
+ * The singing side is switched by hand in this file, not by the release constant or a stored key: what
+ * a launch writes with it on and with it off is said below, and stays said now that it is released.
+ */
+const side = vi.hoisted(() => ({ on: false }))
+vi.mock('../app/features', () => ({ VOICE_RELEASED: false, voiceEnabled: () => side.on, voicePreviewKey: () => false }))
+
 const MIDI: Record<string, number> = { G3: 55, A3: 57, B3: 59, C4: 60, D4: 62, E4: 64, F4: 65, G4: 67 }
 const pitches = (names: string) => names.split(/\s+/).filter(Boolean).map((n) => MIDI[n])
 
@@ -427,15 +434,17 @@ describe('the songs to sing beside the guitar songs', () => {
     'first-riff': '1gflm1f1a278bp',
   }
 
-  /** The preview key that shows the singing side on a device before it is released. */
-  const previewSinging = (on: boolean) => vi.stubGlobal('localStorage', { getItem: (key: string) => (on && key === 'gt.voice' ? '1' : null) })
+  /** Switches the singing side on or off for one case. */
+  const singingSide = (on: boolean) => {
+    side.on = on
+  }
 
   beforeEach(async () => {
     await db.songs.clear()
     await db.profile.clear()
   })
   afterEach(() => {
-    vi.unstubAllGlobals()
+    side.on = false
     vi.restoreAllMocks()
   })
 
@@ -496,7 +505,7 @@ describe('the songs to sing beside the guitar songs', () => {
 
   describe('at launch', () => {
     it('writes the songs to sing when there is a singing profile', async () => {
-      previewSinging(true)
+      singingSide(true)
       await db.profile.put(defaultProfile(1, 'voice'))
       expect(await refreshRenderedAudio()).toBe(0)
       const rows = await db.songs.toArray()
@@ -508,21 +517,21 @@ describe('the songs to sing beside the guitar songs', () => {
     })
 
     it('writes nothing for someone who only plays the guitar', async () => {
-      previewSinging(true)
+      singingSide(true)
       await db.profile.put(defaultProfile(1, 'guitar'))
       expect(await refreshRenderedAudio()).toBe(0)
       expect(await db.songs.count()).toBe(0)
     })
 
     it('writes nothing while the singing side is switched off, whatever is stored', async () => {
-      previewSinging(false)
+      singingSide(false)
       await db.profile.put(defaultProfile(1, 'voice'))
       expect(await refreshRenderedAudio()).toBe(0)
       expect(await db.songs.count()).toBe(0)
     })
 
     it('a failure there does not stop the guitar songs from being refreshed', async () => {
-      previewSinging(true)
+      singingSide(true)
       await db.profile.put(defaultProfile(1, 'voice'))
       const rec = await builtInSongRecord('ode-to-joy')
       await db.songs.update(rec.id, { audioName: 'ode-to-joy.v3.wav' })

@@ -100,8 +100,9 @@ export function wantsSongsToSing(voiceOn: boolean, singer: Pick<Profile, 'experi
 /** What restoring a backup is made of. The screens use the device's own (`restoreBackup` without a second argument). */
 export interface RestoreSteps {
   /**
-   * Writes the bundled songs the file's progress hangs on, where this device does not have them yet.
-   * Run before the import, which sends each row to its song. Left out, no song is written first.
+   * Writes the bundled songs the file's progress hangs on, where this device does not have them yet:
+   * the songs its rows name and the songs it says were played. Run before the import, which sends each
+   * row to its song and puts back what each song remembered. Left out, no song is written first.
    */
   songsFirst?(json: string): Promise<void>
   /** Replaces the training data with the file's; resolves to the rows put in. */
@@ -127,9 +128,12 @@ export const SONGS_NOT_READY = 'We could not get the songs for this backup ready
  *
  * Before the import, the bundled songs the file names are written where they are missing: the guitar's
  * starter songs, then the songs that were sung. The import sends each row to its song on this device,
- * and a row whose song is not here is left out, so the songs have to be here first. If they cannot be
- * written the restore stops there, before anything is replaced, and says so (`SONGS_NOT_READY`): the
- * learner still has the file and everything on the device.
+ * and a row whose song is not here is left out, so the songs have to be here first. The same goes for
+ * what a song's own row remembered (its best runs, its plays, the level played last): the file says it
+ * for each bundled song, and the import puts it on the row the song has here, which is how the song
+ * page shows after a reset or on a new phone what it showed before. If the songs cannot be written the
+ * restore stops there, before anything is replaced, and says so (`SONGS_NOT_READY`): the learner still
+ * has the file and everything on the device.
  *
  * After the import, the rest of the songs to sing. Their rows are tiny and are written again here, so
  * a singer restored onto a new phone finds a library and not an empty page. That runs after every

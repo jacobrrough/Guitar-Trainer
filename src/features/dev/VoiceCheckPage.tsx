@@ -16,7 +16,8 @@ import { DEFAULT_TUNING } from '../../training/exercises/builder'
 import { exerciseParams, generateExercise } from '../../training/exercises/index'
 import { courseFor, skillById } from '../../training/instruments'
 import { attemptPerformance } from '../../training/performance'
-import type { AttemptResult, GeneratedExercise } from '../../training/types'
+import { profileStored } from '../../training/store'
+import type { AttemptResult, GeneratedExercise, InstrumentId } from '../../training/types'
 import { saveVoiceRange } from '../../training/voiceProfile'
 import { initialWizardState, toSetup, toVoiceSetup, voiceSettings, type WizardState } from '../onboarding/wizardState'
 import { NotCountedCard } from '../play/NotCountedCard'
@@ -83,11 +84,20 @@ export interface SingerSeed {
  * Every row is written by the function the screens themselves call, in the order the screens call
  * them, so a seeded device holds what a device holds that was tapped through. One thing is made up:
  * the result of the guitar learner's one practice round, because nobody plays it (see `cleanRound`).
+ *
+ * A seed is for an empty side and refuses any other (`onlyWhereNobodyIs`): the page is hidden, but it
+ * is the one the owner opens on a real phone, where a learner is stored.
  */
 export interface CheckSeeds {
-  /** A guitar learner: through the set-up, one practice round of the first lesson stored, the course left, and today's plan made. */
+  /**
+   * A guitar learner: through the set-up, one practice round of the first lesson stored, the course left,
+   * and today's plan made. Rejects, having written nothing, on a device that has a guitar learner.
+   */
   guitarist(): Promise<void>
-  /** A singer who has been through the singing set-up, with the app switched to singing. */
+  /**
+   * A singer who has been through the singing set-up, with the app switched to singing. Rejects, having
+   * written nothing and with the switch where it was, on a device that has a singing profile.
+   */
   singer(setup?: SingerSeed): Promise<void>
 }
 
@@ -122,7 +132,20 @@ function cleanRound(exercise: GeneratedExercise): AttemptResult {
   }
 }
 
+/**
+ * A seed runs the set-up with made-up answers. Run on a device that already has that learner it would
+ * write over what a person did: their answers go back to the set-up's defaults, the guitar course is
+ * ended, and a round nobody played is rated. So each seed asks first, and stops before its first write.
+ * The stored row is asked (`profileStored`), not a profile read through `peekProfile`, which is there
+ * for every device.
+ */
+async function onlyWhereNobodyIs(instrument: InstrumentId): Promise<void> {
+  if (!(await profileStored(instrument))) return
+  throw new Error(`This device already has a ${instrument === 'voice' ? 'singing profile' : 'guitar learner'}. The check seeds a learner only where there is none.`)
+}
+
 async function seedGuitarist(): Promise<void> {
+  await onlyWhereNobodyIs('guitar')
   // The guitar set-up, answered "Never", every other question left as it stands.
   await startFirstSteps(toSetup({ ...initialWizardState(true), experience: 'new' }))
   // One practice round of the first lesson that has one, stored as the lesson screen stores it.
@@ -137,6 +160,7 @@ async function seedGuitarist(): Promise<void> {
 }
 
 async function seedSinger({ experience = 'new', voice = 'lower', goalSongId, headphones = false, atSongOf }: SingerSeed = {}): Promise<void> {
+  await onlyWhereNobodyIs('voice')
   const now = Date.now()
   // As the set-up does it: the range finder stores the easy notes the moment they are picked, the
   // answers are stored when the set-up ends, and only then is the app switched to singing.
@@ -154,7 +178,12 @@ async function seedSinger({ experience = 'new', voice = 'lower', goalSongId, hea
   await patchLessonProgress(atSongOf, { learnSeen: true, drillDone: true, startedAt: now })
 }
 
-const SEEDS: CheckSeeds = { guitarist: seedGuitarist, singer: seedSinger }
+/**
+ * The seeds as the page hands them to the browser check. Exported for their test alone, which has to
+ * call them where no page is drawn; nothing in the app reads this but the page below.
+ */
+// oxlint-disable-next-line react/only-export-components
+export const CHECK_SEEDS: CheckSeeds = { guitarist: seedGuitarist, singer: seedSinger }
 
 interface Finished {
   summary: ScoreSummary
@@ -185,9 +214,9 @@ function Readout({ run }: { run: Finished }) {
 }
 
 /**
- * A hidden page for checking the singing side before its screens exist: one sung exercise in the real
- * player, with the real tracker, lanes, guide switch and "not counted" cards, and the result on the
- * page. The route is only there on a device that stored the preview key, before the release and after
+ * A hidden page for checking the singing side by itself, apart from its screens: one sung exercise in
+ * the real player, with the real tracker, lanes, guide switch and "not counted" cards, and the result
+ * on the page. The route is only there on a device that stored the preview key, before the release and after
  * it (see main.tsx).
  *
  * It is what the browser check sings into (e2e/singer.mjs), and it serves for the first checks on a
@@ -195,12 +224,12 @@ function Readout({ run }: { run: Finished }) {
  * No attempt, session or profile is read or written by the page itself. Only the player's own setting
  * can change, as on every screen: it turns "I use headphones" off when it hears the guide through the
  * microphone. While the page is up it also offers the browser check its seeded learners (`CheckSeeds`),
- * which write only when they are called.
+ * which write only when they are called, and only on a device that has no such learner yet.
  */
 export function VoiceCheckPage() {
   const navigate = useNavigate()
   useEffect(() => {
-    window.__voiceCheck = SEEDS
+    window.__voiceCheck = CHECK_SEEDS
     return () => {
       delete window.__voiceCheck
     }

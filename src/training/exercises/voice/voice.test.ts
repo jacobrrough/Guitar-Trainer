@@ -19,6 +19,7 @@ import { renderExerciseBacking, renderExerciseGuide } from '../backing'
 import { DEFAULT_TUNING } from '../builder'
 import { GENERATORS, exerciseParams, generateExercise, getGenerator, resolveGeneratorId } from '../index'
 import { VoiceBuilder, beatsOf, numberOf, takeFor, turnBars, turnsThatFit } from './builder'
+import { voicePatternGenerator } from './voicePattern'
 
 interface Range {
   low: number
@@ -1082,6 +1083,38 @@ describe('the patterns', () => {
     }
     const fastest = build(skill, LOWER, { tempo: skill.targetTempo })
     expect(1 / Math.min(...fastest.chart.notes.map((n) => n.duration))).toBeLessThanOrEqual(4.4 + 1e-6)
+  })
+
+  it('throws for a pattern it does not know, as the registry does for a generator: a misspelt name is never sung as "Step up and down"', () => {
+    // 'steps' had no case of its own: it was what the switch fell through to, and so was every name
+    // it did not know. 'thrids' sang 1-2-3-2-1 with the steps' instructions, and nothing said so.
+    const thirds = skillOf('voice.interval.thirds')
+    for (const pattern of ['thrids', 'Steps', 'step', '', 7, null]) {
+      expect(() => voicePatternGenerator.generate(thirds, { tempo: 60, bars: 8, ...LOWER, pattern: pattern as string }, DEFAULT_TUNING), String(pattern)).toThrow(/Unknown voice pattern/)
+    }
+    // The name itself still sings what it always sang.
+    const steps = voicePatternGenerator.generate(skillOf('voice.pitch.steps'), { tempo: 60, bars: 8, ...LOWER, pattern: 'steps' }, DEFAULT_TUNING)
+    expect(fromFirst(answers(steps)[0])).toEqual([0, 2, 4, 2, 0])
+    // A step of a ladder that names no pattern, or one that does not exist, is not sung either.
+    const phrases = skillOf('voice.breath.phrases')
+    for (const params of [{ band: 65 }, { pattern: 'lines', band: 65 }]) {
+      const ladder: SkillDef = { ...phrases, steps: [{ label: 'a step', params, bonus: 0 }] }
+      expect(() => generateExercise(ladder, 'voicePattern', { tempo: 72, bars: 8, step: 0, ...LOWER }, DEFAULT_TUNING), JSON.stringify(params)).toThrow(/Unknown voice pattern/)
+    }
+  })
+
+  it('throws for a tempo skill it has no drill for, and never hands it the steps under its own name', () => {
+    // Such a skill sang 1-2-3-2-1 at the steps' band and was rated as itself.
+    const stray: SkillDef = { ...skillOf('voice.pitch.steps'), id: 'voice.pitch.whistle' }
+    expect(() => voicePatternGenerator.defaults(stray, 60)).toThrow(/voice\.pitch\.whistle/)
+    expect(() => exerciseParams(stray, 'voicePattern', 60)).toThrow(/voice\.pitch\.whistle/)
+    expect(() => generateExercise(stray, 'voicePattern', { tempo: 60, bars: 8, ...LOWER }, DEFAULT_TUNING)).toThrow(/voice\.pitch\.whistle/)
+    // Every tempo skill the app has that sings a pattern has its drill, and a ladder needs none.
+    for (const skill of VOICE_SKILLS.filter((v) => v.generators[0] === 'voicePattern')) {
+      const defaults = voicePatternGenerator.defaults(skill, skill.startTempo)
+      if (skill.steps?.length) expect(defaults, skill.id).toEqual({ tempo: skill.startTempo, bars: 8, step: 0 })
+      else expect(typeof defaults.pattern, skill.id).toBe('string')
+    }
   })
 
   it('moves up a key from turn to turn where the range has room', () => {

@@ -794,9 +794,13 @@ describe('checks for another instrument: the options set the pace, the length, t
     expect(tasks.map((t) => t.id)).toEqual(['checkpoint-01', 'checkpoint-02', 'checkpoint-03'])
     for (const t of tasks) expect(t.passCriteria).toEqual({ minAccuracy: 0.8, maxMedianMs: 10000, maxStdevMs: 10000 })
     expect(VOICE_CHECK_OPTIONS.criteria).toEqual(VOICE_TEST_PASS)
-    // A tempo skill may name its tempo; a step skill names its step; a song has one speed, so none is named.
-    // The level of the song is named as the song page names it, not by a number.
-    expect(tasks.map((t) => t.instructions)).toEqual(['Sing Step up and down at 70 bpm.', 'Sing Hold a note steady: 6 beats.', 'Sing Hot Cross Buns: Whole tune.'])
+    // A singer is asked for an exercise by its name, never by a tempo in numbers; a step skill names its
+    // step; a song has one speed, so none is named. The level of the song is named as the song page
+    // names it, not by a number.
+    expect(tasks.map((t) => t.instructions)).toEqual(['Sing Step up and down.', 'Sing Hold a note steady: 6 beats.', 'Sing Hot Cross Buns: Whole tune.'])
+    for (const t of tasks) expect(`${t.title} ${t.instructions}`).not.toMatch(/\bbpm\b|\btempo\b/i)
+    // The tempo is still what the task is built and rated at: only the sentence leaves it out.
+    expect(tasks[0].params.tempo).toBe(70)
     for (const t of tasks) expect(`${t.title} ${t.instructions}`).not.toMatch(/\b(play|played|guitar|strings?|speed|level \d|wrong|failed)\b/i)
     // The pass marks are copies: changing one task does not change the options or the next task.
     tasks[0].passCriteria.minAccuracy = 0
@@ -864,8 +868,10 @@ describe('checks for another instrument: the options set the pace, the length, t
       const unworded = checkpointTasks(singer(states), voice, [tune], NOW, 'voice.pitch.steps', plainWords)
       const strip = (tasks: { title: string; instructions: string }[]) => tasks.map(({ title: _title, instructions: _instructions, ...rest }) => rest)
       expect(strip(sungTasks())).toEqual(strip(unworded))
-      // Of the sentences only the song's is worded: an exercise is asked for as the options without words ask for it.
-      expect(sungTasks().slice(0, 2).map((t) => t.instructions)).toEqual(unworded.slice(0, 2).map((t) => t.instructions))
+      // A step exercise is asked for as the options without words ask for it. The exercise that speeds
+      // up and the song are worded: without a singer's words they name a tempo and a level number.
+      expect(sungTasks()[1].instructions).toBe(unworded[1].instructions)
+      expect(unworded[0].instructions).toBe('Sing Step up and down at 70 bpm.')
       expect(unworded[2].instructions).toBe('Sing Hot Cross Buns at Level 3.')
       const apply = (s: SkillState): SkillState => ({ ...s, rating: s.rating + 2 })
       const worded = applyTestResults(singer(states), 'checkpoint', sungTasks(), outcome(sungTasks()), voice, apply, NOW, VOICE_CHECK_OPTIONS)
@@ -886,6 +892,40 @@ describe('checks for another instrument: the options set the pace, the length, t
       expect(applyTestResults(singer(states), 'checkpoint', tasks, outcome(tasks), voice, (s) => s, NOW, {}).report).toEqual(weekly.report)
       const oneWord = checkpointTasks(singer(states), voice, [tune], NOW, 'voice.pitch.steps', { copy: { focus: (name) => `Now: ${name}` } })
       expect(oneWord.map((t) => t.title)).toEqual(['Now: Step up and down', 'Retention: Hold a note steady', 'Stretch: Hot Cross Buns (Level 3)'])
+    })
+
+    it('asks a singer for an exercise that speeds up by its name alone: "Sing Step up and down."', () => {
+      // The card read "Sing Step up and down at 70 bpm.": a unit the singing side shows nowhere else and explains nowhere.
+      const [steps] = sungTasks()
+      expect(steps.instructions).toBe('Sing Step up and down.')
+      const ask = VOICE_CHECK_OPTIONS.copy?.tempoInstructions
+      expect(ask).toBeDefined()
+      // Whatever the tempo: slow, quick, or not a whole number.
+      for (const tempo of [54, 60, 88, 132, 66.5]) {
+        expect(ask!('Sing', 'Step up and down', tempo)).toBe('Sing Step up and down.')
+        expect(ask!('Sing', 'Quick notes', tempo)).not.toMatch(/\d|bpm/i)
+      }
+    })
+
+    it('leaves the sentence that asks for an exercise letter for letter where no words are given, and tells given words the verb, the skill and the tempo', () => {
+      const ask = (options?: Parameters<typeof checkpointTasks>[5]) => checkpointTasks(singer(states), voice, [tune], NOW, 'voice.pitch.steps', options)[0].instructions
+      expect(ask()).toBe('Play Step up and down at 70 bpm.')
+      expect(ask({})).toBe('Play Step up and down at 70 bpm.')
+      expect(ask({ copy: {} })).toBe('Play Step up and down at 70 bpm.')
+      expect(ask({ copy: { tempoInstructions: undefined } })).toBe('Play Step up and down at 70 bpm.')
+      expect(ask({ verb: 'Strum' })).toBe('Strum Step up and down at 70 bpm.')
+      const told: unknown[][] = []
+      expect(ask({ verb: 'Hum', copy: { tempoInstructions: (...args) => (told.push(args), 'Hum it.') } })).toBe('Hum it.')
+      expect(told).toEqual([['Hum', 'Step up and down', 70]])
+      // The tempo it is told is the one the task is built at: never under the skill's floor.
+      const floor: unknown[][] = []
+      checkpointTasks(singer([state('voice.pitch.steps', 50, { tempoCeiling: 48 })]), voice, [], NOW, 'voice.pitch.steps', { copy: { tempoInstructions: (...args) => (floor.push(args), '') } })
+      expect(floor).toEqual([['Play', 'Step up and down', 54]])
+      // A step exercise is not asked through it: its sentence names the step, as before.
+      const step: unknown[][] = []
+      const hold = checkpointTasks(singer(states), voice, [], NOW, 'voice.pitch.hold', { verb: 'Sing', copy: { tempoInstructions: (...args) => (step.push(args), 'never') } })[0]
+      expect(hold.instructions).toBe('Sing Hold a note steady: 6 beats.')
+      expect(step).toEqual([])
     })
 
     it('leaves the sentence that asks for a song letter for letter too, with the verb and the speeds the options name', () => {

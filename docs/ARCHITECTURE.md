@@ -5,9 +5,9 @@ and scores live in the browser's IndexedDB, and all signal processing and machin
 learning run on the user's device. It is installable as a PWA and can be hosted on
 any static file host (GitHub Pages included).
 
-The app trains two instruments, guitar and voice. The voice side is in the build and
-out of sight behind a flag; "Two instruments" below says how the two share one app,
-and `SINGING.md` describes the voice side in full.
+The app trains two instruments, guitar and voice. Both are released: every device
+has the switch "Guitar | Singing". "Two instruments" below says how the two share one
+app, and `SINGING.md` describes the voice side in full.
 
 ```
 src/
@@ -160,13 +160,24 @@ lesson engine, the database and every list page. What keeps them apart is small,
 every piece of it defaults to the guitar, so guitar code and guitar data read as they
 did before the voice existed.
 
-**Release flag.** `app/features.ts` holds `VOICE_RELEASED` (false) and
-`voiceEnabled()`, which is also true on a device that stores `'1'` under the
-localStorage key `gt.voice` (the preview key). Every door into the voice side asks it:
-the "Guitar | Singing" switch in the shell, the voice routes (`/range`, `/sing/:songId`,
-`/start?instrument=voice`, and the hidden `/voice-check`, which is only registered
-while the flag or the key is on), and `activeInstrument(settings)`, which answers
-guitar while it is off whatever the setting says.
+**Release flag.** `app/features.ts` holds `VOICE_RELEASED` (true since the release)
+and `voiceEnabled()`, which every door into the voice side asks: the
+"Guitar | Singing" switch in the shell, the voice routes (`/range`, `/sing/:songId`,
+`/start?instrument=voice`), the line to singing on the first screen of the guitar
+set-up, and `activeInstrument(settings)`, which follows the setting. Set back to
+false, the flag takes all of it out of sight again and `activeInstrument` answers
+guitar whatever the setting says; while the side was being built, a device saw it by
+storing `'1'` under the localStorage key `gt.voice` (the preview key). That key now
+does one thing: `voicePreviewKey()` reads it, released or not, and the hidden check
+page `/voice-check` is only registered on a device that stored it.
+
+**Two set-ups, one first screen.** The set-up (`/start`) stands outside the shell,
+so it has no switch, and it is what opens on a device without a guitar learner. Its
+first screen therefore has one line that does what the switch does ("I am here to
+sing"; "Not now, back to singing" where a singer is set up), and the first screen of
+the singing set-up has its twin, "Not now, back to guitar"
+(`features/onboarding/wizardState.ts`). Either only sets the switch; nothing is
+written for the side that was not chosen.
 
 **The instrument dimension.** `InstrumentId` is `'guitar' | 'voice'`
 (`training/instruments.ts`). Nothing stored was rewritten for it:
@@ -188,7 +199,13 @@ guitar while it is off whatever the setting says.
 Store functions and hooks take the instrument as a last parameter defaulting to
 `'guitar'` (`loadProfile(i)`, `loadLearnerModel(i)`, `getSession(date, i)`,
 `listTests(limit, i)`, `useSongs(i)` …). Backups are version 2 (both profiles); a
-version 1 file is a guitar backup and replaces the guitar rows only.
+version 1 file is a guitar backup and replaces the guitar rows only. A backup holds
+no songs. It lists what each song number in its rows meant (`songIndex`), so the
+import reads every number on the device it lands on, and for a bundled song what its
+row remembered (best runs, plays, the level played last), which the import puts back
+on that song's row here. A reset that takes the singing also clears what the songs
+to sing remember. A copy of the app from before singing refuses a version 2 file and
+changes nothing; updating it is the cure.
 
 **The scoring seam.** The Player knows one thing about scoring: it has a `RunTracker`
 (`features/play/runTracker.ts`), feeds it every microphone frame with the song time,
@@ -231,15 +248,18 @@ which plays while scoring only for a singer who said they wear headphones
    (`chooseKey`), `arrange.ts` builds the chart for one of six levels (`levels.ts`:
    echo each line, echo two lines, whole tune, in tune, hold the long notes,
    performance; the speed is always 1) and the chord chart under it;
-3. `render.ts` makes the two tracks: the scored track (click and cues) and the guide
-   (the same, the melody sung, and the chords from the guitar's own render job in
-   `synth.worker.ts`). The last three runs are kept in memory;
-4. `useVocalRun.ts` hands a screen the run once both tracks exist, and starts the
-   work only after the page has painted.
+3. `render.ts` has the two tracks made: the scored track (click and cues) and the
+   guide (the same, the melody sung, and the chords of the recorded guitar). For a
+   screen (`prepareVocalRun`) every sound is one job for the worker: a `sung` request
+   to `synth.worker.ts` through `renderSungAudio` in `audio/guitar.ts`, built by
+   `renderSungTracks` in `tracks.ts`, with both WAV files handed back as bytes.
+   Without a worker, or after it has failed, the same function runs on the page, so
+   the files are the same either way. The last three runs are kept in memory;
+4. `useVocalRun.ts` hands a screen the run once both tracks exist, and asks for it
+   only after the page has painted.
 
 So a singer whose range changes gets every song in the new key the next time it
-opens, and storage does not grow. Apart from the chords, the rendering runs on the
-main thread.
+opens, and storage does not grow. Only the arrangement is made on the page.
 
 **Voice exercises** (`training/exercises/voice/`). Four generators (`voiceEcho`,
 `voiceHold`, `voicePattern`, `voiceSlide`) are registered beside the guitar's and
@@ -351,15 +371,21 @@ range finder, "Meet the note"), as the guitar course runs its tuner.
   It builds the app first, so the performances and the app always come from the same code.
 - `npm run test:singer` – `e2e/singer.mjs`, the same rig for the singing side. The
   virtual microphone, the fixture plumbing and the preview server are shared with the
-  student in `e2e/lib/virtualMic.mjs`. With the preview key set it opens the hidden
-  page `/voice-check` (one generated voice exercise in the real Player) and feeds it
-  takes of the computed singer, written and scored in Node first by
-  `features/play/voice/e2eVoiceFixtures.test.ts`: in tune an octave below the lanes
+  student in `e2e/lib/virtualMic.mjs`. It has two parts. With the preview key stored
+  it opens the hidden page `/voice-check` (one generated voice exercise in the real
+  Player) and feeds it takes of the computed singer, written and scored in Node first
+  by `features/play/voice/e2eVoiceFixtures.test.ts`: in tune an octave below the lanes
   must count, 150 cents flat must be heard and count for nothing, silence and the
   app's scored track alone must be "nothing was scored", and the guide track fed back
-  must be known for the app's own sound. It does not yet walk through the set-up, a
-  lesson, a song or a day's plan. `E2E_OUTPUT` sends the rendered takes and
-  screenshots of either script to another folder.
+  must be known for the app's own sound. Then it walks the singing side in nine named
+  parts, each on a fresh device: the guitar first, the set-up with a measured range
+  and without the microphone, the first three lessons, a day's plan, a song, the
+  weekly check, a backup with a reset and a restore, and back to the guitar, whose
+  rows are read again at the end of every part. A part that starts in the middle asks
+  the hidden page for seeded learners, which refuse a device that already has one.
+  `ONLY=<part>` runs one part, `JOBS=1` the two parts one after the other,
+  `SKIP_TAKES=1` reuses rendered takes, and `E2E_OUTPUT` sends the rendered takes
+  and screenshots of either script to another folder.
 - `npm run test:e2e` – Playwright smoke test against the production build using
   Chromium's fake microphone: navigation, metronome, tuner, demo song play-through
   to the results screen, persistence, an end-to-end AI transcription of a

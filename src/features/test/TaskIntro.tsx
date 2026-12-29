@@ -82,7 +82,7 @@ export interface TaskCardProps {
 /** Per-task card shown before the Player takes over the screen. */
 export function TaskCard({ task, position, total, onPlay, busy, instrument = 'guitar' }: TaskCardProps) {
   const words = checkWords(instrument)
-  // How the task is paced: a tempo, or for a singer the step of a step exercise or the level of a song.
+  // How the task is paced: the guitar's tempo; for a singer the step of a step exercise, the level of a song, or the pace in a word.
   const pace = taskPace(task, instrument)
   const skills = task.skillIds.map((id) => skillById(id)?.name ?? id)
   return (

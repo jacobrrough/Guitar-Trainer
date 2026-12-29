@@ -11,7 +11,7 @@ import { PlaybackClock } from './PlaybackClock'
 import { detectBleed } from './bleed'
 import { createLaneRenderer, type LaneRenderer } from './laneRenderer'
 import { PitchSmoother } from './pitchTracker'
-import { PLAYER_DETECTOR, detectorFor, deviceChangeMakesPartial, guideStartsOn, guideTrackStep, ownSoundCounts, playerLabels, soundMaySwap } from './playerLabels'
+import { PLAYER_DETECTOR, detectorFor, deviceChangeMakesPartial, guideStartsOn, guideTrackStep, judgementFlash, ownSoundCounts, playerLabels, soundMaySwap, type JudgementFlash } from './playerLabels'
 import { createRunTracker, type RunTracker } from './runTracker'
 import type { ScoreSummary } from './scoring'
 import { barStartTime } from './sectionLoop'
@@ -138,7 +138,7 @@ export function Player({
   const trackerRef = useRef<RunTracker | null>(null)
   const smootherRef = useRef(new PitchSmoother())
   const detectedRef = useRef<{ midi: number | null; matches: boolean }>({ midi: null, matches: false })
-  const judgementRef = useRef<{ text: string; at: number } | null>(null)
+  const judgementRef = useRef<JudgementFlash | null>(null)
   const mediaPrimedRef = useRef(false)
   const playbackStartedRef = useRef(false)
   const skipCountInRef = useRef(false)
@@ -462,8 +462,8 @@ export function Player({
           if (framesRef.current > 0 && performance.now() - lastFrameAtRef.current > MIC_GAP_MS) partialRef.current = true
           const missed = tracker.advance(t - lagRef.current())
           // A sung note that did not count has no word flashed for it (the labels give none): its bar shows it.
-          const missWord = missed.length ? playerLabels(c).judgement('miss') : null
-          if (missWord) judgementRef.current = { text: missWord, at: t }
+          const missFlash = missed.length ? judgementFlash(playerLabels(c), 'miss', t) : null
+          if (missFlash) judgementRef.current = missFlash
         }
       }
       const widthFactor = Math.min(1, Math.max(0.45, renderer.width / 900))
@@ -530,8 +530,8 @@ export function Player({
         detectedRef.current.matches = out.matches
         // Count-in: microphone attacks right after our own clicks mean the speaker is being heard.
         if (phaseRef.current === 'countin' && out.isAttack && !listening) countInAttacksRef.current.push(frame.time)
-        const word = out.judgement ? playerLabels(propsRef.current.chart).judgement(out.judgement) : null
-        if (word) judgementRef.current = { text: word, at: now }
+        const flash = out.judgement ? judgementFlash(playerLabels(propsRef.current.chart), out.judgement, now) : null
+        if (flash) judgementRef.current = flash
       }),
     [],
   )
@@ -943,7 +943,8 @@ export function Player({
           if (e.target === canvasRef.current && (phase === 'playing' || phase === 'paused')) togglePlayPause()
         }}
       >
-        <canvas ref={attachCanvas} className="block h-full w-full" data-testid="highway" />
+        {/* An image with a name: to a screen reader the canvas was nothing at all, and the notes exist only as pixels. */}
+        <canvas ref={attachCanvas} className="block h-full w-full" data-testid="highway" role="img" aria-label={labels.lanesName(title, notesCount)} />
         {phase === 'ready' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-bg/60 px-6 text-center">
             <button
@@ -977,7 +978,15 @@ export function Player({
             {countdown}
           </div>
         )}
-        {phase === 'finished' && resultsOverlay}
+        {/*
+          Where the result appears. The region is in the page from the start and empty, so that a
+          screen reader reads the card out when the run ends: nothing announced it, and the focus
+          stays where it was. It has no box of its own (not positioned, no height): the cards are
+          absolute and still fill the lane area around it, as they did without it.
+        */}
+        <div aria-live="polite" data-testid="player-result">
+          {phase === 'finished' && resultsOverlay}
+        </div>
       </div>
       <footer className="flex items-center gap-2 border-t border-line bg-panel px-2 pt-2 sm:gap-3 sm:px-3" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 0.5rem)' }}>
         <Button

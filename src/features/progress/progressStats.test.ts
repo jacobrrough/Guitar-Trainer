@@ -6,9 +6,10 @@ import { CATEGORY_LABELS, SKILLS } from '../../training/skills'
 import type { Attempt, LearnerModel, SkillCategory, SkillDef, SkillState, TestRecord } from '../../training/types'
 import { VOICE_SKILLS } from '../../training/voiceSkills'
 import { voiceMaxSteps } from '../../training/voicePlan'
+import { CheckRow, Tile } from './ProgressPage'
 import { RatingChart } from './RatingChart'
 import { SkillDetails, SkillMap } from './SkillMap'
-import { bandCounts, categoriesOf, categorySummary, checkAllWell, checkBadge, checkListWords, checkTally, practiceStreakDays, ratingSeries, skillPaceText, weeklyMinutes } from './progressStats'
+import { bandCounts, categoriesOf, categorySummary, checkAllWell, checkBadge, checkListWords, checkTally, lastCheckDay, practiceStreakDays, ratingSeries, skillPaceText, weeklyMinutes } from './progressStats'
 
 function attempt(at: number, extra: Partial<Attempt> = {}): Attempt {
   return { at, kind: 'practice', durationSec: 60, ...extra } as Attempt
@@ -236,6 +237,71 @@ describe('the list of checks, in the words of the instrument', () => {
     expect(plain).toEqual(checkListWords('guitar', true))
     expect(checkListWords('voice', false)).toEqual(plain)
     for (const said of Object.values(checkListWords('voice', false))) expect(said).not.toMatch(/\btests?\b|checkpoint|passed|guitar|\bplay/i)
+  })
+})
+
+/**
+ * At 320 px a tile of the top row has 104 px for its words. A singer's page keeps every word inside
+ * its tile and in view; the guitar's page is drawn as it always was (the sizes are measured in a
+ * browser, here the markup is held to what gives them).
+ */
+describe('the tiles and the list of checks on the narrowest phone', () => {
+  const at = new Date(2026, 11, 29, 9).getTime()
+  const classOf = (html: string, text: string) => new RegExp(`class="([^"]*)">${text}<`).exec(html)?.[1].split(' ') ?? []
+  const record = (over: Partial<TestRecord> = {}): TestRecord => ({
+    id: 1,
+    at,
+    type: 'checkpoint',
+    tasks: [],
+    results: [{ taskId: 't0', attempt: attempt(at), passed: true }],
+    report: { headline: 'Checkpoint: 1 of 1 passed', lines: [], ratingDeltas: {}, nextFocus: [] },
+    ...over,
+  })
+
+  it('a singer reads the day of the last check without the year: ten characters ran past the tile\'s border', () => {
+    const day = lastCheckDay(at, 'voice')
+    expect(day).toBe(new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))
+    expect(day).not.toContain('2026')
+    expect(day.length).toBeLessThan(new Date(at).toLocaleDateString().length)
+  })
+
+  it('a guitarist reads the date as it always stood there', () => {
+    expect(lastCheckDay(at, 'guitar')).toBe(new Date(at).toLocaleDateString())
+    expect(lastCheckDay(at)).toBe(new Date(at).toLocaleDateString())
+  })
+
+  it('the small line of a tile is cut short as before, and wraps where it is told to', () => {
+    const tile = (wrap?: boolean) => renderToStaticMarkup(createElement(Tile, { label: 'Skills', value: '0 / 0 / 12', sub: 'mastered / strong / total', wrap }))
+    // The guitar's tile: its three lines, class for class.
+    expect(tile()).toContain(
+      '<div class="text-xs uppercase tracking-wide text-muted">Skills</div><div class="mt-1 text-2xl font-bold tabular-nums">0 / 0 / 12</div><div class="mt-1 truncate text-xs text-muted">mastered / strong / total</div>',
+    )
+    expect(tile(false)).toBe(tile())
+    // A singer's: the same words, all of them.
+    expect(textOf(tile(true))).toEqual(textOf(tile()))
+    expect(classOf(tile(true), 'mastered / strong / total')).not.toContain('truncate')
+    expect(classOf(tile(true), 'mastered / strong / total')).toEqual(expect.arrayContaining(['mt-1', 'text-xs', 'text-muted']))
+  })
+
+  it('the line of a sung check keeps its headline whole on a phone: on a line of its own, not squeezed to nothing between the date and the count', () => {
+    const sung = renderToStaticMarkup(createElement(CheckRow, { check: record({ instrument: 'voice', report: { headline: 'Check: 1 of 1 done well', lines: [], ratingDeltas: {}, nextFocus: [] } }) }))
+    expect(textOf(sung)).toEqual(['check', new Date(at).toLocaleDateString(), 'Check: 1 of 1 done well', '1/1 done well'])
+    const headline = classOf(sung, 'Check: 1 of 1 done well')
+    // Under the `sm` step it takes the whole width and goes last, so badge, date and count share the line above it.
+    expect(headline).toEqual(expect.arrayContaining(['order-last', 'basis-full']))
+    expect(headline).not.toContain('truncate')
+    expect(headline).not.toContain('flex-1')
+    // From there up it is the line it always was.
+    expect(headline).toEqual(expect.arrayContaining(['sm:order-none', 'sm:min-w-0', 'sm:flex-1', 'sm:truncate']))
+  })
+
+  it('the line of a guitar check is drawn as it always was', () => {
+    const played = renderToStaticMarkup(createElement(CheckRow, { check: record() }))
+    expect(textOf(played)).toEqual(['checkpoint', new Date(at).toLocaleDateString(), 'Checkpoint: 1 of 1 passed', '1/1 passed'])
+    expect(played).toContain('<li class="flex flex-wrap items-center gap-2 py-2 text-sm">')
+    expect(played).toContain('<span class="min-w-0 flex-1 truncate">Checkpoint: 1 of 1 passed</span>')
+    // Whose line it is is read from the record: a row without a stamp is a guitar check.
+    expect(renderToStaticMarkup(createElement(CheckRow, { check: record({ instrument: 'guitar' }) }))).toBe(played)
   })
 })
 

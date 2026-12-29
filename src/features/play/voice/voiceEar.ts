@@ -193,6 +193,62 @@ export class VoiceEar {
   }
 }
 
+/** A pitch and the real time it was heard at: what the pace of a voice is measured between. */
+export interface PitchAt {
+  time: number
+  midi: number
+}
+
+/**
+ * Whether the pitch heard `now` is the sound heard at `last`, held.
+ *
+ * A voice holds its pitch from one frame to the next: a vibrato of 80 cents at 7 a second moves 42
+ * cents in the 12 ms between two frames at 44.1 kHz. What moves faster is something else (the click's
+ * kick drum, whose pitch falls) and is not listened to. How fast is a pace, in cents a second
+ * (`VOICE.steadyRate`), over the real time between the two: a frame is as long as the microphone's
+ * sample rate makes it (`hop`, in seconds), and the frame before may be the one before a frame the
+ * detector dropped. Octaves do not count as a jump: on a low voice the detector may flip between them.
+ *
+ * The score and the dot on screen both ask here, so what is not listened to is not drawn either.
+ */
+export function heldFrom(last: PitchAt | null, now: PitchAt, hop: number): boolean {
+  if (!last) return false
+  const since = now.time - last.time
+  // More than one dropped frame apart, the two are not one held sound, however alike.
+  return since > 0 && since <= 2.5 * hop && Math.abs(centsFrom(now.midi, last.midi)) <= VOICE.steadyRate * since
+}
+
+/**
+ * What of the pitch that is heard goes on screen as the singer's voice: a pitch that has been held
+ * (`heldFrom`) for `VOICE.shownAfter`. Anything clear and loud enough has a pitch, the kick drum of
+ * the click too; only a voice keeps it.
+ *
+ * It listens to every frame, in a run and outside one, by the frames' own time stamps. A frame without
+ * a voice shows nothing and breaks nothing off: the next one is measured from the last pitch heard, so
+ * one frame the detector dropped costs that frame and no more.
+ */
+export class ShownVoice {
+  /** Real seconds between two detector frames; a frame at 44.1 kHz unless told. */
+  hop: number
+  private last: PitchAt | null = null
+  /** Real seconds the pitch has been held for, frame after frame. */
+  private held = 0
+
+  constructor(hopSeconds = frameSeconds(44100)) {
+    this.hop = hopSeconds
+  }
+
+  /** The pitch to draw for the frame stamped `time`, or null. `midi` is null when the frame holds no voice. */
+  push(midi: number | null, time: number): number | null {
+    if (midi === null) return null
+    const last = this.last
+    const now = { time, midi }
+    this.held = last && heldFrom(last, now, this.hop) ? this.held + (time - last.time) : 0
+    this.last = now
+    return this.held >= VOICE.shownAfter ? midi : null
+  }
+}
+
 /**
  * The mean of a stretch of frames around a note, in cents, or null when the stretch says nothing: too
  * little of it is voiced, or a frame in it is further from the note than a swing goes. A vibrato

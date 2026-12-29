@@ -266,8 +266,8 @@ highway while a chord is coming.
 
 ## 4. The second course: First steps for singing
 
-Status: implemented and out of sight. The singing side shows only with the preview key
-(`localStorage['gt.voice'] = '1'`) until it is released; see `SINGING.md`. The course is
+Status: implemented and released; the singing side shows on every device (see
+`SINGING.md`). The course is
 `src/lessons/voiceCourse.ts`; it runs on the same lesson engine, the same lesson screens
 and the same progress table as the guitar course of §3. It has been sung by a computed
 singer in simulation (every round and every lesson song, in the two starting ranges). No
@@ -290,6 +290,14 @@ four, because the instrument is the learner's own body and many beginners are sh
   this counts.
 
 ### 4.2 First launch: the singing set-up
+
+A new person opens the app on the guitar set-up of §3.2. Its first screen has one line
+under the three answers for someone who came to sing, "I am here to sing"; one tap opens
+the singing set-up, and nothing of a guitar learner is written on the way. (Where a
+singer is already set up on the device the line reads "Not now, back to singing" and
+leads back to their day.) The first screen of the singing set-up has the twin, "Not now,
+back to guitar". A first screen that asks "What would you like to learn?" with two equal
+choices would be the fuller answer and is not built.
 
 The Start Here wizard of §3.2 with a singer's questions (`/start?instrument=voice`):
 

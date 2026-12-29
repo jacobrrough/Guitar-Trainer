@@ -3,18 +3,26 @@
  * for a voice that does exactly one thing. (What a voice through a phone really reports is the business
  * of voice.sim.test.ts.) Every test names the rule it would fail without.
  */
-import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { readdirSync, readFileSync } from 'node:fs'
+import { describe, expect, it, vi } from 'vitest'
 import type { PitchFrame } from '../../../audio/AudioEngine'
+import { renderDrums } from '../../../audio/synth'
 import { constantBeatGrid } from '../../../chart/timing'
 import { emptyChart, type Chart, type ChartNote, type VoiceCue, type VoiceJudge } from '../../../chart/types'
 import { midiToFreq } from '../../../music/pitch'
+import { VOCAL_SONGS } from '../../../songs/vocal'
+import { arrange, songKey } from '../../../songs/vocal/arrange'
+import { renderScoredTrack } from '../../../songs/vocal/tracks'
+import { GOOD_HIT_WEIGHT, MIN_HITS_FOR_TIMING, VOICE_TEST_PASS } from '../../../training/constants'
 import { attemptPerformance } from '../../../training/performance'
 import { PitchSmoother } from '../pitchTracker'
 import { runVerdict } from '../runVerdict'
 import type { FrameOutcome } from '../scoreFrame'
+import { mix, phoneMic } from '../simCases.testutil'
+import { runHeard } from '../simulate'
 import { VOICE, noteWindows, perfectCents, voiceDetector } from './judge'
 import { hearVoice } from './simulateVoice'
+import { sing as singer } from './virtualSinger.testutil'
 import { LevelJump, RoomFloor, VoiceEar, foldCents, isVoiced, octavesFrom, steadyMean } from './voiceEar'
 import { VoiceTracker, voiceFeedbackOf } from './voiceTracker'
 
@@ -158,6 +166,27 @@ describe('the constants and what follows from them', () => {
     expect(mid.threshold).toBe(0.9)
     expect(voiceDetector({ low: 40, high: 52 }).minFreq).toBe(60)
     expect(voiceDetector({ low: 72, high: 84 }).maxFreq).toBe(1200)
+  })
+
+  it('every number in the list is read by the app: one that nothing reads is a knob connected to nothing', () => {
+    // `steadyStep` was one: the measurement the pace was worked out from, kept in the list beside the pace itself.
+    const sources: string[] = []
+    const walk = (dir: URL) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) walk(new URL(`${entry.name}/`, dir))
+        else if (/\.tsx?$/.test(entry.name) && !/\.(test|testutil)\.tsx?$/.test(entry.name)) sources.push(readFileSync(new URL(entry.name, dir), 'utf8'))
+      }
+    }
+    walk(new URL('../../../', import.meta.url))
+    // A comment that names a number does not read it: `steadyStep` was named in three.
+    const code = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+    const app = sources.map(code).join('\n')
+    const read = (key: string, text: string) => new RegExp(`\\bVOICE\\.${key}\\b`).test(text)
+    expect(Object.keys(VOICE).filter((key) => !read(key, app))).toEqual([])
+    // The search itself: a name in a comment is not found, the same name in a line of code is.
+    expect(read('shownAfter', code('/** See `VOICE.shownAfter`. */\n// and VOICE.shownAfter again\nconst x = 1'))).toBe(false)
+    expect(read('shownAfter', code('const url = "http://x"; const y = VOICE.shownAfter // why'))).toBe(true)
+    expect(read('shown', code('const y = VOICE.shownAfter'))).toBe(false)
   })
 })
 
@@ -809,6 +838,171 @@ describe('what is taken for a voice', () => {
   })
 })
 
+/**
+ * The dot on the line is the tracker's word for "this is your voice". It used to be every frame that
+ * was clear and loud enough, and the click's kick drum is both: with nobody singing the dot flashed at
+ * the edge of the lanes on beats 1 and 3, which reads as "you are under the note".
+ */
+describe('the dot shows a voice, not whatever has a pitch', () => {
+  /** What the screen is handed for each of these pitches, one frame after the other, outside a run. `null` = a frame with no pitch. */
+  const dots = (t: VoiceTracker, midis: Array<number | null>, o: { from?: number; hop?: number } = {}): Array<number | null> =>
+    midis.map((midi, k) => {
+      const time = (o.from ?? 0) + k * (o.hop ?? HOP)
+      return t.frame(midi === null ? { freq: 0, clarity: 0, rms: 0.001, time } : { freq: midiToFreq(midi), clarity: 0.95, rms: 0.05, time }, null, SETTINGS).midi
+    })
+
+  it('a pitch that falls from frame to frame, as the click\'s kick drum does, is never drawn: in a run and before one', () => {
+    // Two and a half semitones down in every frame for 85 ms, on every beat: what the kick reads as.
+    const kick = (beat: number): Sound => ({ from: beat, to: beat + 0.085, midi: (t) => 54 - 2.5 * Math.round((t - beat) / HOP) })
+    const t = trackerFor([[1, 1, 50], [2, 1, 50], [3, 1, 50]])
+    t.seek(0)
+    const run = listen(t, [0, 1, 2, 3].map(kick), 4)
+    expect(run.filter((o) => o.midi !== null).length).toBe(0)
+    // The pitch was there to be read in those frames: it is the rule that keeps it off the screen.
+    expect(dots(trackerFor(ONE), [54, 51.5, 49, 46.5, 44, 41.5, 39]).every((midi) => midi === null)).toBe(true)
+  })
+
+  it('a pitch is drawn once it has been held for 0.03 s: two or three frames that happen to lie close are not a voice yet', () => {
+    expect(VOICE.shownAfter).toBe(0.03)
+    // A drum on its way down, slow for a moment: three frames within 20 cents of each other, 23 ms from
+    // the first to the last. The scorer listens to the second and third of them, and they come to
+    // nothing there; drawn, each is a dot that flashes at the edge of the lanes with nobody singing.
+    expect(dots(trackerFor(ONE), [54, 51.5, 51.3, 51.1, 48.6, 46.1])).toEqual([null, null, null, null, null, null])
+    // One frame more on that pitch and it has been held for 35 ms: that is a voice.
+    const held = dots(trackerFor(ONE), [54, 51.5, 51.3, 51.1, 51])
+    expect(held.slice(0, 4)).toEqual([null, null, null, null])
+    expect(held[4]).toBeCloseTo(51, 3)
+  })
+
+  it('held is real time: the fourth frame of a voice on a phone\'s own microphone, the second through a headset at 16 kHz', () => {
+    const shownFrom = (sampleRate: number) => dots(trackerFor(ONE, {}, sampleRate), [60, 60, 60, 60, 60, 60], { hop: 512 / sampleRate }).findIndex((midi) => midi !== null)
+    // Frames of 11.6 and 10.7 ms: held for 12, 23, 35 ms.
+    expect(shownFrom(44100)).toBe(3)
+    expect(shownFrom(48000)).toBe(3)
+    // Frames of 21 ms: 21, 43. And of 32 ms: the first frame that follows another.
+    expect(shownFrom(24000)).toBe(2)
+    expect(shownFrom(16000)).toBe(1)
+  })
+
+  it('it is the scorer\'s own rule: a pitch that moves too fast to count is not drawn, and one that counts is', () => {
+    // A pitch that steps up and down by the same amount from every frame to the next, around the note.
+    const line = VOICE.steadyRate * HOP
+    const stepping = (cents: number) => (t: number) => 60 + ((Math.round((t + CENTRE) / HOP) % 2 ? 0.5 : -0.5) * cents) / 100
+    const through = (cents: number) => {
+      const t = trackerFor(ONE)
+      t.seek(0)
+      const drawn = listen(t, [{ from: 1, to: 2, midi: stepping(cents) }], 3).filter((o) => o.midi !== null).length
+      t.advance(Number.POSITIVE_INFINITY)
+      return { drawn, status: t.stateOfNote(0)?.status, coverage: result(t).coverage }
+    }
+    const slow = through(0.95 * line)
+    expect(slow).toMatchObject({ status: 'hit', coverage: 1 })
+    expect(slow.drawn).toBeGreaterThan(80)
+    expect(through(1.05 * line)).toEqual({ drawn: 0, status: 'miss', coverage: 0 })
+  })
+
+  it('a leap is not drawn as a line through the notes between: the dot goes out and comes back on the new note', () => {
+    const drawn = dots(trackerFor(ONE), [60, 60, 60, 60, 60, 67, 67, 67, 67, 67])
+    expect(drawn.slice(0, 5).map((midi) => midi !== null)).toEqual([false, false, false, true, true])
+    expect(drawn.slice(5).map((midi) => midi !== null)).toEqual([false, false, false, true, true])
+    // On the new note from its first drawn frame, not half way there.
+    expect(drawn[8]).toBeCloseTo(67, 3)
+  })
+
+  it('the detector an octave out for a frame is the same voice, and so is a frame it dropped; two dropped in a row are a new start', () => {
+    const flipped = dots(trackerFor(ONE), [48, 48, 48, 48, 60, 48, 48])
+    expect(flipped.slice(3).every((midi) => midi !== null)).toBe(true)
+    const dropped = dots(trackerFor(ONE), [60, 60, 60, 60, null, 60, 60])
+    expect(dropped.map((midi) => midi !== null)).toEqual([false, false, false, true, false, true, true])
+    const twice = dots(trackerFor(ONE), [60, 60, 60, 60, null, null, 60, 60, 60, 60])
+    expect(twice.map((midi) => midi !== null)).toEqual([false, false, false, true, false, false, false, false, false, true])
+  })
+
+  it('the app\'s own click through a phone, with nobody singing: after the starting note the dot stays away', () => {
+    // Eight bars at 84 bpm in a low voice's lanes, where the kick's falling pitch is inside what the
+    // detector listens for: the real click, the real phone model, the real detector.
+    const beat = 60 / 84
+    const specs: NoteSpec[] = Array.from({ length: 14 }, (_, i) => [(4 + 2 * i) * beat, 2 * beat, 45 + [0, 2, 4, 5, 7, 5, 4][i % 7]] as NoteSpec)
+    const { chart, notes } = sungChart(specs, { bpm: 84 })
+    const lead = 2
+    const click = renderDrums(chart, { sampleRate: SR })
+    const speaker = new Float32Array(lead * SR + click.length)
+    speaker.set(click, lead * SR)
+    const heard = hearVoice(chart, phoneMic(speaker, SR), { sampleRate: SR, micLead: lead })
+    // The pitch is there to be read: the detector takes the kick for a clear pitch above the room, many times over.
+    const floor = new RoomFloor(HOP)
+    for (const h of heard) if (h.wall < 0) floor.add(h.frame.rms)
+    expect(heard.filter((h) => h.wall >= 0 && isVoiced(h.frame, floor.gate)).length).toBeGreaterThan(40)
+    const tracker = new VoiceTracker(chart, notes, { sampleRate: SR })
+    let drawn = 0
+    const { summary, result: attempt } = runHeard(tracker, heard, lead + click.length / SR, { sampleRate: SR, micLead: lead }, (outcome, wall) => {
+      if (wall >= 0 && outcome.midi !== null) drawn++
+    })
+    expect(drawn).toBe(0)
+    expect(runVerdict(summary, attempt)).toBe('unscored')
+  })
+
+  it('held is measured by the frames\' own stamps: a microphone that stopped and came back, or a clock that starts again, is a new start and not the end of the dot', () => {
+    const t = trackerFor(ONE)
+    expect(dots(t, [60, 60, 60, 60, 60])[4]).toBeCloseTo(60, 3)
+    // No frames at all for two seconds (a call came in, the tab slept), then the same pitch again: the
+    // first frame back is not that pitch "held" for two seconds.
+    expect(dots(t, [60, 60, 60, 60], { from: 2 }).map((midi) => midi !== null)).toEqual([false, false, false, true])
+    // A new audio context counts its time from nothing: stamps that go back are not a held pitch, and
+    // do not keep the dot away for good either.
+    expect(dots(t, [60, 60, 60, 60], { from: 0 }).map((midi) => midi !== null)).toEqual([false, false, false, true])
+  })
+
+  it('held follows the sample rate also when the player learns it late: the tracker is built before there is a microphone to ask', () => {
+    // The player hands the rate over as a question, answered when the first frame arrives. Left at a
+    // guess of 44.1 or 48 kHz, two frames of a headset at 16 kHz (32 ms apart) would never be "the
+    // frame before", and such a singer would have no dot at all.
+    const shownFrom = (sampleRate: number) => {
+      const { chart, notes } = sungChart(ONE)
+      const tracker = new VoiceTracker(chart, notes, { sampleRate: () => sampleRate })
+      return dots(tracker, [60, 60, 60, 60, 60, 60], { hop: 512 / sampleRate }).findIndex((midi) => midi !== null)
+    }
+    expect(shownFrom(16000)).toBe(1)
+    expect(shownFrom(24000)).toBe(2)
+    expect(shownFrom(48000)).toBe(3)
+  })
+
+  it('a song of the app on a bare phone: with nobody singing no dot after the starting note, and a singer has the dot through nearly all of every note', () => {
+    // Hot Cross Buns as the song page builds it for a low voice, with what the app plays while it
+    // scores (the click and the starting note) coming back through the phone's own microphone.
+    const song = VOCAL_SONGS.find((s) => s.id === 'sing-hot-cross-buns')!
+    const chart = arrange(song, { shift: songKey(song, { low: 43, high: 57 }).shift, level: 2 })
+    const lead = 2
+    const track = renderScoredTrack(chart, SR)
+    const speaker = new Float32Array(lead * SR + track.length)
+    speaker.set(track, lead * SR)
+    const cuesEnd = Math.max(...chart.voice!.cues.map((c) => c.time + c.duration))
+    /** Frames inside the notes (their first and last 0.06 s left out), those of them with a dot, and the dots where nothing is to be sung. */
+    const through = (air: Float32Array) => {
+      const heard = hearVoice(chart, phoneMic(air, SR), { sampleRate: SR, micLead: lead })
+      const tracker = new VoiceTracker(chart, chart.notes, { sampleRate: SR })
+      const count = { inNotes: 0, drawn: 0, elsewhere: 0 }
+      const { summary } = runHeard(tracker, heard, air.length / SR, { sampleRate: SR, micLead: lead }, (outcome, wall, songTime) => {
+        // The starting note is the app's own voice in the microphone, and is drawn as one.
+        if (wall < cuesEnd + 0.3) return
+        const at = songTime - CENTRE
+        const inside = chart.notes.some((n) => at >= n.time + 0.06 && at <= n.time + n.duration - 0.06)
+        if (inside) count.inNotes++
+        if (outcome.midi !== null) count[inside ? 'drawn' : 'elsewhere']++
+      })
+      return { ...count, hits: summary.perfects + summary.goods }
+    }
+    expect(through(speaker)).toMatchObject({ drawn: 0, elsewhere: 0, hits: 0 })
+    const voice = new Float32Array(speaker.length)
+    voice.set(singer(chart.notes, { sampleRate: SR, seconds: track.length / SR }), lead * SR)
+    const sung = through(mix(voice, speaker, 0.5))
+    expect(sung.hits).toBe(chart.notes.length)
+    expect(sung.inNotes).toBeGreaterThan(800)
+    // Measured 905 of 906. What the rule costs is the 35 ms a voice takes to come in, which the first 0.06 s of a note covers.
+    expect(sung.drawn / sung.inNotes).toBeGreaterThan(0.97)
+  })
+})
+
 describe('the app\'s own cues', () => {
   const cue: VoiceCue = { time: 1, duration: 1, midi: 60 }
 
@@ -1044,11 +1238,16 @@ describe('while the run is going', () => {
 
   it('one stray reading does not make the dot jump: it shows the middle one of the last three', () => {
     const t = trackerFor(ONE)
-    const shown = [60, 60, 60.4, 60, 60].map((midi, k) => t.frame({ freq: midiToFreq(midi), clarity: 0.95, rms: 0.05, time: k * HOP }, null, SETTINGS).midi)
-    for (const midi of shown) expect(midi).toBeCloseTo(60, 3)
-    // Silence empties it: the next pitch is shown as it is.
-    t.frame({ freq: 0, clarity: 0, rms: 0.001, time: 5 * HOP }, null, SETTINGS)
-    expect(t.frame({ freq: midiToFreq(62), clarity: 0.95, rms: 0.05, time: 6 * HOP }, null, SETTINGS).midi).toBeCloseTo(62, 3)
+    const at = (midi: number, k: number) => t.frame({ freq: midiToFreq(midi), clarity: 0.95, rms: 0.05, time: k * HOP }, null, SETTINGS).midi
+    // The first three frames are the voice coming in: it is drawn once it has been held for 0.03 s.
+    const shown = [60, 60, 60, 60, 60, 60.4, 60, 60].map(at)
+    expect(shown.slice(0, 3)).toEqual([null, null, null])
+    for (const midi of shown.slice(3)) expect(midi).toBeCloseTo(60, 3)
+    // Silence empties it: the next pitch to be drawn is shown as it is, not as the middle of what was there before.
+    t.frame({ freq: 0, clarity: 0, rms: 0.001, time: 8 * HOP }, null, SETTINGS)
+    const next = [62, 62, 62, 62].map((midi, k) => at(midi, 9 + k))
+    expect(next.slice(0, 3)).toEqual([null, null, null])
+    expect(next[3]).toBeCloseTo(62, 3)
   })
 
   it('outside a run it still shows the pitch and touches nothing', () => {
@@ -1210,6 +1409,56 @@ describe('the result of a run', () => {
     const seven = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i < 7 ? plain(spec) : null)), 7)
     expect(hits(seven)).toBe(7)
     expect(result(seven).timingMedianMs).toBeNull()
+  })
+
+  /**
+   * The tracker and the Coach's pass rule, loaded afresh with some of the Coach's numbers changed: what
+   * a developer gets who moves one of them for the guitar. Nothing outside `run` sees the change.
+   */
+  async function withCoachNumbers<T>(
+    changed: { MIN_HITS_FOR_TIMING?: number; GOOD_HIT_WEIGHT?: number },
+    run: (fresh: { tracker: typeof import('./voiceTracker'); judge: typeof import('./judge'); assessment: typeof import('../../../training/assessment') }) => T,
+  ): Promise<T> {
+    vi.resetModules()
+    vi.doMock('../../../training/constants', async (original) => ({ ...(await original<typeof import('../../../training/constants')>()), ...changed }))
+    try {
+      return run({ tracker: await import('./voiceTracker'), judge: await import('./judge'), assessment: await import('../../../training/assessment') })
+    } finally {
+      vi.doUnmock('../../../training/constants')
+      vi.resetModules()
+    }
+  }
+
+  it('hands out the timing number from the count of hits at which the pass rule asks for one: the two are one number', async () => {
+    // The pass rule fails a run that has `MIN_HITS_FOR_TIMING` hits or more and no timing number. The
+    // tracker had that count written out on its own, as an 8. Whoever lowered the Coach's number for
+    // the guitar then made a sung check of six or seven notes, every one right, fail on "timing".
+    expect(MIN_HITS_FOR_TIMING).toBe(8)
+    const firstSix = sungAs((spec, i) => (i < 6 ? plain(spec) : null))
+    const { chart, notes } = sungChart(NINE.slice(0, 6), { bpm: 120 })
+    const six = await withCoachNumbers({ MIN_HITS_FOR_TIMING: 6 }, ({ tracker, assessment }) => {
+      const r = result(sing(new tracker.VoiceTracker(chart, notes, { sampleRate: SR }), firstSix, 5))
+      return { hits: r.perfects + r.goods, timing: r.timingMedianMs, passes: assessment.meetsCriteria(VOICE_TEST_PASS, r) }
+    })
+    expect(six.hits).toBe(6)
+    expect(six.timing).not.toBeNull()
+    expect(six.passes).toBe(true)
+    // And raised, the number comes later with it: nine hits are too few for one then, and still pass.
+    const nine = await withCoachNumbers({ MIN_HITS_FOR_TIMING: 10 }, ({ tracker, assessment }) => {
+      const whole = sungChart(NINE, { bpm: 120 })
+      const r = result(sing(new tracker.VoiceTracker(whole.chart, whole.notes, { sampleRate: SR }), sungAs(plain), 7))
+      return { timing: r.timingMedianMs, passes: assessment.meetsCriteria(VOICE_TEST_PASS, r) }
+    })
+    expect(nine).toEqual({ timing: null, passes: true })
+  })
+
+  it('a good is worth in points what the Coach counts it as: the best run by points is the run the Coach ranks first', async () => {
+    expect(VOICE.goodPoints).toBe(GOOD_HIT_WEIGHT * VOICE.perfectPoints)
+    // With the Coach's weight at 0.7 and the points left at 80, thirteen goods (1040 points) were kept
+    // as the best run over ten perfects and three misses (1000), which the Coach ranks the other way.
+    const moved = await withCoachNumbers({ GOOD_HIT_WEIGHT: 0.7 }, ({ judge }) => ({ good: judge.VOICE.goodPoints, goods: judge.voiceScore(0, 13), perfects: judge.voiceScore(10, 0) }))
+    expect(moved.good).toBe(70)
+    expect(moved.goods).toBeLessThan(moved.perfects)
   })
 
   it('times the frames with the microphone\'s sample rate, also when it is only known once frames arrive', () => {
@@ -1559,16 +1808,21 @@ describe('the pitch standard of a sung chart', () => {
     const during = listen(t, [{ from: 1, to: 2, midi: 60 }], 1.8, { from: 1.2, a4: 432 })
     expect(during[during.length - 1].midi).toBeCloseTo(60, 3)
     expect(during[during.length - 1].matches).toBe(true)
-    const outside = [0, 1, 2].map((k) => t.frame({ freq: midiToFreq(64), clarity: 0.95, rms: 0.05, time: 5 + k * HOP }, null, { clarityThreshold: 0.85, a4: 446 }).midi)
-    expect(outside[2]).toBeCloseTo(64, 3)
+    // (The fourth frame: the first three are the voice coming in.)
+    const outside = [0, 1, 2, 3].map((k) => t.frame({ freq: midiToFreq(64), clarity: 0.95, rms: 0.05, time: 5 + k * HOP }, null, { clarityThreshold: 0.85, a4: 446 }).midi)
+    expect(outside[3]).toBeCloseTo(64, 3)
   })
 
   it('the detector of a sung run listens where the app\'s notes are, not where the guitar\'s setting would put them', () => {
     const { chart } = sungChart(ONE)
     // An octave and a tone above the lane, at 440: 587.3 Hz. A tone of 595 Hz is outside that, and
-    // would be inside if the range were laid out from 450.
+    // would be inside if the range were laid out from 450. The range takes no reference pitch at all.
     expect(voiceDetector(chart.voice!).maxFreq).toBeLessThan(595)
-    expect(voiceDetector(chart.voice!, 450).maxFreq).toBeGreaterThan(595)
+    // Handed the guitar's setting all the same, as the player once did, the range stays where the notes
+    // are. (Counting the function's parameters would not show it: one with a default is not counted.)
+    const handedASetting: (voice: { low: number; high: number }, a4?: number) => ReturnType<typeof voiceDetector> = voiceDetector
+    expect(handedASetting(chart.voice!, 450)).toEqual(voiceDetector(chart.voice!))
+    expect(handedASetting(chart.voice!, 450).maxFreq).toBeLessThan(595)
     const tone = Float32Array.from({ length: SR / 2 }, (_, i) => 0.2 * Math.sin((2 * Math.PI * 595 * i) / SR))
     const pitches = (a4?: number) => hearVoice(chart, tone, { sampleRate: SR, a4 }).map((h) => Math.round(h.frame.freq))
     expect(pitches().some((f) => f > 0)).toBe(true)

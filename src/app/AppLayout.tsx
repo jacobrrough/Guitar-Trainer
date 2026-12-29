@@ -148,8 +148,16 @@ export function AppLayout() {
   const at: ShellPlace = { voiceOn, instrument, pathname: location.pathname }
   return (
     <div className="flex min-h-full flex-col md:flex-row">
-      <aside className="hidden w-56 shrink-0 flex-col border-r border-line bg-panel p-4 pl-[max(1rem,env(safe-area-inset-left))] pt-[calc(env(safe-area-inset-top)+1rem)] md:flex">
-        <div className="mb-8 flex items-center gap-2 px-2">
+      {/*
+        The side bar is 13rem of room plus its left padding. That padding is the notch's inset on a
+        phone held sideways, and the inset used to be taken out of a fixed 14rem: on an iPhone 15 (59 px)
+        the switch had 148 px, and "Singing" stuck out of its box and over the bar's edge. With no inset
+        the padding is 1rem and the bar is 14rem, as it always was. Where the switch is drawn, the brand
+        stands closer to it on a short screen: with the switch above the menu, its last place went
+        under the edge of a phone 375 px high.
+      */}
+      <aside className="hidden w-[calc(13rem+max(1rem,env(safe-area-inset-left)))] shrink-0 flex-col border-r border-line bg-panel p-4 pl-[max(1rem,env(safe-area-inset-left))] pt-[calc(env(safe-area-inset-top)+1rem)] md:flex">
+        <div className={cx('mb-8 flex items-center gap-2 px-2', voiceOn && 'short-landscape:mb-4')}>
           <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="h-8 w-8" />
           <span className="text-lg font-bold tracking-tight">Guitar Trainer</span>
         </div>
@@ -209,7 +217,8 @@ export function AppLayout() {
             }
           >
             <Icon className="h-5 w-5" />
-            <span className="short-landscape:hidden">{label}</span>
+            {/* Out of sight on a phone held sideways, and still the name of the link: hidden outright, a screen reader was offered six links without one. */}
+            <span className="short-landscape:sr-only">{label}</span>
           </NavLink>
         ))}
       </nav>

@@ -9,6 +9,21 @@
 import type { Chart } from '../../chart/types'
 import { voiceDetector } from './voice/judge'
 
+/** What a note came to, as the word that flashes by the line names it. */
+export type JudgementKind = 'perfect' | 'good' | 'miss'
+
+/**
+ * The word that flashes by the line when a note is judged, with what the note came to and when (song
+ * time). The renderers choose its colour, and whether to show it at all, from `kind`. They used to
+ * compare the word itself with 'Perfect!' and 'Miss': reword a label and every word changed colour,
+ * with no test to notice.
+ */
+export interface JudgementFlash {
+  kind: JudgementKind
+  text: string
+  at: number
+}
+
 export interface PlayerLabels {
   /** Tooltip of the speaker button, with the guide track on and off, and its name for a screen reader. */
   guideOn: string
@@ -37,8 +52,15 @@ export interface PlayerLabels {
   /** Under the start button of a check. */
   testLine: string
   /** The word that flashes by the line when a note is judged; null = nothing is flashed. */
-  judgement(kind: 'perfect' | 'good' | 'miss'): string | null
+  judgement(kind: JudgementKind): string | null
+  /**
+   * What the moving picture is, for someone who cannot see it (the canvas is an image to a screen
+   * reader, and this is its name): the piece, and how many notes there are. `title` is the player's.
+   */
+  lanesName(title: string, notes: number): string
 }
+
+const countOf = (notes: number): string => `${notes} ${notes === 1 ? 'note' : 'notes'}`
 
 export const GUITAR_LABELS: PlayerLabels = {
   guideOn: 'Guitar part on: it plays along with the drums',
@@ -58,6 +80,7 @@ export const GUITAR_LABELS: PlayerLabels = {
   readyLine: (notes, speed) => `${notes} notes · ${Math.round(speed * 100)}% speed`,
   testLine: 'Test: one attempt, no pausing.',
   judgement: (kind) => (kind === 'perfect' ? 'Perfect!' : kind === 'good' ? 'Good' : 'Miss'),
+  lanesName: (title, notes) => `${title}: ${countOf(notes)} to play, moving across the screen`,
 }
 
 export const VOICE_LABELS: PlayerLabels = {
@@ -83,10 +106,21 @@ export const VOICE_LABELS: PlayerLabels = {
   testLine: 'Check: one go, no pausing.',
   // A note that did not count is shown on its bar, with an arrow to where the note is. No word is flashed at the singer for it.
   judgement: (kind) => (kind === 'perfect' ? 'Perfect!' : kind === 'good' ? 'Good' : null),
+  lanesName: (title, notes) => `${title}: ${countOf(notes)} to sing, moving across the screen`,
 }
 
 export function playerLabels(chart: Pick<Chart, 'voice'>): PlayerLabels {
   return chart.voice ? VOICE_LABELS : GUITAR_LABELS
+}
+
+/**
+ * What the player hands the renderer when a note has been judged at song time `at`: the word these
+ * labels have for it, and the kind beside it. Null when the labels have no word (a sung note that did
+ * not count): then nothing is flashed, and what was on screen stays.
+ */
+export function judgementFlash(labels: Pick<PlayerLabels, 'judgement'>, kind: JudgementKind, at: number): JudgementFlash | null {
+  const text = labels.judgement(kind)
+  return text === null ? null : { kind, text, at }
 }
 
 /**

@@ -3,26 +3,58 @@ import { useMemo, useRef, useState } from 'react'
 import { voiceEnabled } from '../../app/features'
 import { isIOS } from '../../app/platform'
 import { useSettings } from '../../app/settings'
-import { Badge, Button, Card, PageHeader } from '../../components/ui'
+import { Badge, Button, Card, PageHeader, cx } from '../../components/ui'
 import { updatePrefs } from '../../training/coach'
-import { activeInstrument, courseFor, skillsFor } from '../../training/instruments'
+import { activeInstrument, courseFor, instrumentOf, skillsFor } from '../../training/instruments'
 import { exportTrainingData } from '../../training/store'
+import type { TestRecord } from '../../training/types'
 import { useLearnerModel, useMilestones, useRecentAttempts, useTests } from '../../training/useTraining'
 import { voiceMaxSteps } from '../../training/voicePlan'
 import { ImportConfirm } from '../settings/ImportConfirm'
 import { pickBackup, resetAndSay, restoreAndSay, type PickedBackup } from '../settings/dataSection'
 import { importFlow, resetWarning, type ImportEvent, type ImportFlow, type ResetScope } from '../settings/importConfirm'
-import { bandCounts, checkAllWell, checkBadge, checkListWords, checkTally, practiceStreakDays, ratingSeries, weeklyMinutes } from './progressStats'
+import { bandCounts, checkAllWell, checkBadge, checkListWords, checkTally, lastCheckDay, practiceStreakDays, ratingSeries, weeklyMinutes } from './progressStats'
 import { MilestoneList } from './MilestoneList'
 import { SkillMap } from './SkillMap'
 
-function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
+/**
+ * One number of the top row with its label. The small line under it is cut short where it does not
+ * fit, as it always was; with `wrap` it goes on to a second line instead. A singer's page asks for
+ * that: on a 320 px phone a tile has 104 px for its words, and "mastered / strong / total" and
+ * "Check: 1 of 1 done well" both ended in dots. (Exported for the test that holds it to that.)
+ */
+export function Tile({ label, value, sub, wrap = false }: { label: string; value: string; sub?: string; wrap?: boolean }) {
   return (
     <Card>
       <div className="text-xs uppercase tracking-wide text-muted">{label}</div>
       <div className="mt-1 text-2xl font-bold tabular-nums">{value}</div>
-      {sub && <div className="mt-1 truncate text-xs text-muted">{sub}</div>}
+      {sub && <div className={cx('mt-1', !wrap && 'truncate', 'text-xs text-muted')}>{sub}</div>}
     </Card>
+  )
+}
+
+/**
+ * The headline of a sung check in its line of the list. On a phone the badge, the date and the count
+ * leave it 21 px of the 151 it needs (at 320 px; 94 px on an iPhone 15), and all that showed was "C…".
+ * Under the `sm` step it stands on a line of its own, below the three; from there up it is the line
+ * it always was.
+ */
+const SUNG_HEADLINE = 'order-last basis-full sm:order-none sm:min-w-0 sm:flex-1 sm:basis-0 sm:truncate'
+
+/**
+ * One check in the list: its badge, its date, the first line of its report and how many tasks went
+ * well, in the words of the check's own instrument (a sung check is a "check", done well). Whose line
+ * it is is read from the record, so a guitar check is drawn as it always was whatever is on screen.
+ * (Exported for the test that holds it to that.)
+ */
+export function CheckRow({ check }: { check: TestRecord }) {
+  return (
+    <li className="flex flex-wrap items-center gap-2 py-2 text-sm">
+      <Badge tone="accent">{checkBadge(check)}</Badge>
+      <span className="text-xs text-muted">{new Date(check.at).toLocaleDateString()}</span>
+      <span className={instrumentOf(check) === 'voice' ? SUNG_HEADLINE : 'min-w-0 flex-1 truncate'}>{check.report.headline}</span>
+      <Badge tone={checkAllWell(check) ? 'ok' : 'default'}>{checkTally(check)}</Badge>
+    </li>
   )
 }
 
@@ -79,6 +111,7 @@ export function ProgressPage() {
   const settings = useSettings()
   const simple = settings.simpleFeedback
   const instrument = activeInstrument(settings)
+  const sung = instrument === 'voice'
   const voiceOn = voiceEnabled()
   const skills = skillsFor(instrument)
   const model = useLearnerModel(instrument)
@@ -198,12 +231,8 @@ export function ProgressPage() {
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Tile label="Streak" value={`${stats.streak} day${stats.streak === 1 ? '' : 's'}`} />
             <Tile label="This week" value={`${Math.round(stats.thisWeek)} min`} />
-            <Tile label="Skills" value={`${stats.mastered} / ${stats.solid} / ${stats.total}`} sub={simple ? 'mastered / strong / total' : 'mastered / solid / total'} />
-            <Tile
-              label={listWords.last}
-              value={lastTest ? new Date(lastTest.at).toLocaleDateString() : 'None yet'}
-              sub={lastTest?.report.headline}
-            />
+            <Tile label="Skills" value={`${stats.mastered} / ${stats.solid} / ${stats.total}`} sub={simple ? 'mastered / strong / total' : 'mastered / solid / total'} wrap={sung} />
+            <Tile label={listWords.last} value={lastTest ? lastCheckDay(lastTest.at, instrument) : 'None yet'} sub={lastTest?.report.headline} wrap={sung} />
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
@@ -224,13 +253,7 @@ export function ProgressPage() {
               ) : (
                 <ul className="divide-y divide-line">
                   {tests.map((t) => (
-                    // The badge and the count in the words of the check's own instrument: a sung check is a "check", done well.
-                    <li key={t.id ?? t.at} className="flex flex-wrap items-center gap-2 py-2 text-sm">
-                      <Badge tone="accent">{checkBadge(t)}</Badge>
-                      <span className="text-xs text-muted">{new Date(t.at).toLocaleDateString()}</span>
-                      <span className="min-w-0 flex-1 truncate">{t.report.headline}</span>
-                      <Badge tone={checkAllWell(t) ? 'ok' : 'default'}>{checkTally(t)}</Badge>
-                    </li>
+                    <CheckRow key={t.id ?? t.at} check={t} />
                   ))}
                 </ul>
               )}

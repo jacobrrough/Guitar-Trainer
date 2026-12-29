@@ -8,11 +8,15 @@ import { DEFAULT_RANGES } from '../../music/keys'
 import { midiToFreq } from '../../music/pitch'
 import { VOICE_LEVELS, vocalSong } from '../../songs/vocal'
 import { DEFAULT_TUNING } from '../../training/exercises/builder'
+import { GOOD_HIT_WEIGHT, REP_UP_ACCURACY, SONG_LEVEL_UP_ACCURACY } from '../../training/constants'
 import { skillById } from '../../training/instruments'
+import { attemptPerformance } from '../../training/performance'
+import { songLevelDone } from '../../training/review'
 import { NOT_COUNTED, NOT_COUNTED_VOICE, runVerdict } from '../play/runVerdict'
 import type { ScoreSummary } from '../play/scoring'
-import { VOICE_TIPS } from '../play/voice/voiceCopy'
+import { VOICE_CLOSER, VOICE_CLOSER_BY_EAR, VOICE_TIPS } from '../play/voice/voiceCopy'
 import { VoiceTracker, type VoiceFeedback, type VoiceScoreSummary } from '../play/voice/voiceTracker'
+import { sungCardCopy } from '../today/repCard'
 import {
   COMES_LATER,
   FELT_COPY,
@@ -170,6 +174,7 @@ const voiceLesson = (id: string): Lesson => {
 const v01 = voiceLesson('v01-voice')
 const v02 = voiceLesson('v02-meet')
 const v03 = voiceLesson('v03-match')
+const v04 = voiceLesson('v04-steps')
 const v05 = voiceLesson('v05-words')
 const v08 = voiceLesson('v08-jumps')
 const v09 = voiceLesson('v09-slides')
@@ -201,9 +206,13 @@ const summaryOf = (perfects: number, goods: number, misses: number): ScoreSummar
   accuracy: perfects + goods + misses > 0 ? (perfects + goods) / (perfects + goods + misses) : 0,
 })
 
-/** A sung run's summary: it carries what the tracker kept about the notes. */
-const sungSummary = (hits: number, misses: number, said: Partial<VoiceFeedback['reasons']> = {}, octave = 0): VoiceScoreSummary => ({
-  ...summaryOf(0, hits, misses),
+/**
+ * A sung run's summary: it carries what the tracker kept about the notes. `rightOn` says how many of
+ * the hits were in the middle of their band (every one, unless told otherwise); the others were only
+ * just inside it, and count for less with the Coach.
+ */
+const sungSummary = (hits: number, misses: number, said: Partial<VoiceFeedback['reasons']> = {}, octave = 0, rightOn = hits): VoiceScoreSummary => ({
+  ...summaryOf(rightOn, hits - rightOn, misses),
   voice: { notes: hits + misses, hits, reasons: { silent: 0, low: 0, high: 0, unsteady: 0, slid: 0, ...said }, octave, medianCents: -20 },
 })
 
@@ -497,7 +506,67 @@ describe('the closing line of a singing lesson', () => {
     // A lesson without a song has nothing to hold back.
     expect(doneText(v01, undefined)).toBe(v01.done)
   })
+
+  it('knows that "Meet the note" was skipped, and then does not say the note was looked for', () => {
+    // The lesson's own line says what was done in its tool. It is true of a singer who went through it.
+    expect(v02.done).toMatch(/looked for the note with your voice/)
+    expect(doneText(v02, undefined)).toBe(v02.done)
+    expect(doneText(v02, undefined, { toolSkipped: false })).toBe(v02.done)
+    // "Skip this for now" is on the tool's first screen, before a note has sounded.
+    const skipped = doneText(v02, undefined, { toolSkipped: true })
+    expect(skipped).not.toBe(v02.done)
+    expect(skipped).not.toMatch(/You listened|looked for the note|\bfound\b/)
+    expect(skipped).toMatch(/Open the lesson again/)
+    expect(skipped).not.toMatch(GUITAR_WORDS)
+    expect(skipped).not.toMatch(UNKIND)
+    // A song that was not sung is still what is said first where a lesson has one.
+    expect(doneText(v03, { playDone: false }, { toolSkipped: true })).toMatch(/song has not been sung/)
+  })
+
+  it('says of a skipped "Meet the note" only what is true wherever the skip came', () => {
+    // The same link stands under every note of the tool, so a singer can leave after meeting one or
+    // two of the three. The screen is not told how far they came. The line therefore says the tool is
+    // not finished, which holds for all of them, and never that the note was not met at all.
+    const skipped = doneText(v02, undefined, { toolSkipped: true })
+    expect(skipped).toMatch(/is not finished yet/)
+    expect(skipped).not.toMatch(/left for another time|\bnot met\b|\bnever\b|\bdid not\b/)
+    // The tool is called what the screen and the step in the header call it.
+    expect(skipped).toContain(`"${stepLabel(v02, 'tool')}"`)
+  })
+
+  it('says it only of a tool that can be skipped without having been used', () => {
+    // Lesson 1's easy notes are kept or found, never skipped; a lesson with a practice round has no tool.
+    expect(doneText(v01, undefined, { toolSkipped: true })).toBe(v01.done)
+    expect(doneText(v03, { playDone: true }, { toolSkipped: true })).toBe(v03.done)
+    // The guitar lessons read as they always did, the one with the tuner too.
+    expect(lessonSteps(COURSE[1])).toContain('tune')
+    expect(doneText(COURSE[1], { playDone: true }, { toolSkipped: true })).toBe(COURSE[1].done)
+    expect(doneText(COURSE[4], { playDone: true }, { toolSkipped: true })).toBe(COURSE[4].done)
+  })
 })
+
+/**
+ * A voice that sings every note of a chart `cents` away from it, as the tracker hears it frame by
+ * frame: silent between the notes and during the app's own turns.
+ */
+function sungOff(chart: Chart, cents: number) {
+  const SR = 44100
+  const HOP = 512 / SR
+  /** A frame reports the pitch of the middle of its window, which lies this far before its time stamp. */
+  const CENTRE = 1024 / SR
+  const tracker = new VoiceTracker(chart, chart.notes, { sampleRate: SR })
+  tracker.seek(0)
+  for (let k = Math.round(-0.5 / HOP); k * HOP < chart.duration; k++) {
+    const time = k * HOP
+    const note = chart.notes.find((n) => time - CENTRE >= n.time && time - CENTRE < n.time + n.duration)
+    tracker.frame(note ? { freq: midiToFreq(note.midi + cents / 100), clarity: 0.95, rms: 0.05, time } : { freq: 0, clarity: 0, rms: 0.001, time }, time, { clarityThreshold: 0.85, a4: 440 })
+    tracker.advance(time)
+  }
+  tracker.advance(Number.POSITIVE_INFINITY)
+  const summary = tracker.summary()
+  const result = tracker.toAttemptResult({ playedTempo: 60, targetTempo: 60, speed: 1, durationSec: chart.duration })
+  return { summary, result, verdict: runVerdict(summary, result) }
+}
 
 describe('the result card of a round', () => {
   const run = (summary: ScoreSummary, round = 1) => ({ verdict: 'counted' as const, summary, fraction: hitFraction(summary), round })
@@ -630,6 +699,116 @@ describe('the result card of a round', () => {
     expect(tipFor({ ...COURSE[0], learn: [] }, 0.4, 1)).toBe('Try it a little slower and keep your hand relaxed.')
   })
 
+  describe('a sung run in which every note counted', () => {
+    const KIND = 'Lovely. You were right on the notes. Keep that easy feeling.'
+    const steps = skillById('voice.pitch.steps')!
+    /** What the Coach makes of such a run: a note in the middle of its band in full, one only just inside for four fifths. */
+    const coachCount = (summary: ScoreSummary) =>
+      attemptPerformance({ perfects: summary.perfects, goods: summary.goods, misses: summary.misses, total: summary.total, timingMedianMs: null, timingStdevMs: null, coverage: 1, durationSec: 30, playedTempo: 60, targetTempo: 60, speed: 1 }).acc
+
+    it('is praised as "right on the notes" only when the notes were: lesson 4 sung 60 cents over every note is told what is left to do', () => {
+      // Ten notes, every one inside the band and none in the middle of it: the Coach counts eight tenths.
+      const justInside = sungSummary(10, 0, {}, 0, 0)
+      expect(coachCount(justInside)).toBeCloseTo(GOOD_HIT_WEIGHT)
+      const copy = roundCopy(v04, run(justInside), { skillTips: steps.tips, voice: {} })
+      expect(copy.title).toBe('You were on the note for 10 of 10 notes.')
+      expect(copy.tip).toBe(VOICE_CLOSER)
+      expect(copy.tip).not.toMatch(/right on the notes/)
+      // The same ten notes in the middle of the band: the kind word, as before.
+      expect(roundCopy(v04, run(sungSummary(10, 0)), { skillTips: steps.tips, voice: {} }).tip).toBe(KIND)
+      // Round after round it stays what the run showed: it is not one of the lines "Again" turns through.
+      for (const round of [1, 2, 3, 7]) expect(roundCopy(v04, run(justInside, round), { skillTips: steps.tips, voice: {} }).tip).toBe(VOICE_CLOSER)
+    })
+
+    it('says so about lesson 4\'s own round as the tracker hears it', () => {
+      // Not a summary written by hand: the round the lesson screen builds, sung over and under every note.
+      const { chart } = lessonDrillExercise(v04, DEFAULT_TUNING, DEFAULT_RANGES.lower)
+      const card = (cents: number) => {
+        const { summary, result, verdict } = sungOff(chart, cents)
+        return { summary, coach: attemptPerformance(result).acc, copy: roundCopy(v04, { verdict, summary, fraction: hitFraction(summary), round: 1 }, { skillTips: steps.tips, voice: chart.voice }) }
+      }
+      const notes = chart.notes.length
+      for (const cents of [60, -60]) {
+        const off = card(cents)
+        expect([off.summary.perfects, off.summary.goods, off.summary.misses], `${cents} cents`).toEqual([0, notes, 0])
+        expect(off.coach).toBeCloseTo(GOOD_HIT_WEIGHT)
+        expect(off.copy.title).toBe(`You were on the note for ${notes} of ${notes} notes.`)
+        expect(off.copy.tip, `${cents} cents`).toBe(VOICE_CLOSER)
+      }
+      const onIt = card(0)
+      expect(onIt.summary.perfects).toBe(notes)
+      expect(onIt.copy.tip).toBe(KIND)
+    })
+
+    it('asks the Coach\'s own question: a round is clean where the next one would move up, a song where its level is done', () => {
+      expect(REP_UP_ACCURACY).toBeLessThan(SONG_LEVEL_UP_ACCURACY)
+      let between = 0
+      for (let notes = 1; notes <= 12; notes++) {
+        for (let rightOn = 0; rightOn <= notes; rightOn++) {
+          const summary = sungSummary(notes, 0, {}, 0, rightOn)
+          const coach = coachCount(summary)
+          const where = `${rightOn} of ${notes} right on (${coach})`
+          // The practice round: the screen hands over the tips of its skill.
+          expect(roundCopy(v04, run(summary), { skillTips: steps.tips, voice: {} }).tip, `round, ${where}`).toBe(coach >= REP_UP_ACCURACY ? KIND : VOICE_CLOSER)
+          // The song of the lesson has no skill, and is done well at the mark the song page asks.
+          expect(roundCopy(v04, run(summary), { voice: {} }).tip, `song, ${where}`).toBe(songLevelDone(coach) ? KIND : VOICE_CLOSER)
+          if (coach >= REP_UP_ACCURACY && !songLevelDone(coach)) between++
+        }
+      }
+      // Runs that are a clean round and not yet a song done well exist, so the two marks were both asked.
+      expect(between).toBeGreaterThan(0)
+    })
+
+    it('says of a practice round what the card of the same round says on Today', () => {
+      // The two screens were written apart and must not drift apart: where Today has something left to
+      // say, the lesson says the same sentence, and the kind word stands only where Today has nothing
+      // left to say. On every kind of sung chart: bars to follow, a tune by ear, slides.
+      const charts = [{}, { hideAnswers: true }, { glide: true }]
+      let closers = 0
+      for (const voice of charts) {
+        for (let notes = 1; notes <= 12; notes++) {
+          for (let rightOn = 0; rightOn <= notes; rightOn++) {
+            const summary = sungSummary(notes, 0, {}, 0, rightOn)
+            const today = sungCardCopy(summary, voice, false, coachCount(summary)).tip
+            const lesson = roundCopy(v04, run(summary), { skillTips: steps.tips, voice }).tip
+            expect(lesson, `${JSON.stringify(voice)}, ${rightOn} of ${notes} right on`).toBe(today ?? KIND)
+            if (today !== null) closers++
+          }
+        }
+      }
+      expect(closers).toBeGreaterThan(0)
+    })
+
+    it('by ear, where no bar is drawn before its note is sung, says the same without the dot and the bars', () => {
+      const echo = skillById(v05.drill!.skillId)!
+      const { chart } = lessonDrillExercise(v05, DEFAULT_TUNING, DEFAULT_RANGES.lower)
+      expect(chart.voice?.hideAnswers).toBe(true)
+      const justInside = sungSummary(6, 0, {}, 0, 0)
+      expect(roundCopy(v05, run(justInside), { skillTips: echo.tips, voice: chart.voice }).tip).toBe(VOICE_CLOSER_BY_EAR)
+      expect(roundCopy(v05, run(sungSummary(6, 0)), { skillTips: echo.tips, voice: chart.voice }).tip).toBe(KIND)
+    })
+
+    it('keeps the tip the run itself gave: an octave lower, or slid up to', () => {
+      expect(roundCopy(v04, run(sungSummary(8, 0, {}, -1, 0)), { skillTips: steps.tips }).tip).toBe(VOICE_TIPS.octaveLower)
+      expect(roundCopy(v04, run(sungSummary(8, 0, { slid: 6 }, 0, 0)), { skillTips: steps.tips }).tip).toBe(VOICE_TIPS.slid)
+    })
+
+    it('leaves a run with a note that did not count to its own tip, and a guitar round as it was', () => {
+      // One note missed and the rest only just inside: the tip is about the note that was missed.
+      expect(roundCopy(v04, run(sungSummary(9, 1, { low: 1 }, 0, 0)), { skillTips: steps.tips }).tip).toBe(VOICE_TIPS.low)
+      // A guitarist whose notes were all a little early or late hit every one of them, and reads what they always read.
+      expect(roundCopy(COURSE[2], run(summaryOf(0, 8, 0))).tip).toBe('Lovely and clean. Keep that relaxed feeling.')
+    })
+
+    it('uses no word the singing copy never uses', () => {
+      for (const line of [VOICE_CLOSER, VOICE_CLOSER_BY_EAR, KIND]) {
+        expect(line).not.toMatch(UNKIND)
+        expect(line).not.toMatch(TIMING_VERDICT)
+        expect(line).not.toMatch(GUITAR_WORDS)
+      }
+    })
+  })
+
   it('tells a singer in their own words why a run did not count', () => {
     for (const verdict of ['unscored', 'bleed', 'partial'] as const) {
       const copy = roundCopy(v03, { ...run(sungSummary(0, 8, { silent: 8 })), verdict })
@@ -642,8 +821,9 @@ describe('the result card of a round', () => {
     // Nothing on the card is made from how early or late the notes were. The tip is what the run itself
     // showed, the kind word for a round that went well, or a line written for this lesson or its skill.
     // "Again" turns through all of those lines, so every round is looked at here, not the first three.
-    const runs = [sungSummary(8, 0), sungSummary(6, 2, { low: 2 }), sungSummary(2, 6, { silent: 3, unsteady: 3 }), sungSummary(8, 0, { slid: 4 }), sungSummary(8, 0, {}, 1), sungSummary(0, 8, { high: 8 }), sungSummary(3, 5)]
-    const fromTheRun: string[] = Object.values(VOICE_TIPS)
+    const runs = [sungSummary(8, 0), sungSummary(8, 0, {}, 0, 0), sungSummary(6, 2, { low: 2 }), sungSummary(2, 6, { silent: 3, unsteady: 3 }), sungSummary(8, 0, { slid: 4 }), sungSummary(8, 0, {}, 1), sungSummary(0, 8, { high: 8 }), sungSummary(3, 5)]
+    // What the run itself showed: a tip of the tracker's, or what is left to do when every note counted and none was right on.
+    const fromTheRun: string[] = [...Object.values(VOICE_TIPS), VOICE_CLOSER]
     const kind = 'Lovely. You were right on the notes. Keep that easy feeling.'
     expect(kind).not.toMatch(TIMING)
     for (const lesson of VOICE_COURSE) {

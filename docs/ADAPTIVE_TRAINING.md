@@ -555,7 +555,13 @@ profile      id = 1: goals, dailyMinutes, startedAt, streak, longestStreak, last
 ```
 
 Skill definitions and generators live in code (versioned), never in the database.
-A JSON export/import of all tables gives backup and device transfer.
+A JSON export/import of all tables gives backup and device transfer. Since singing the
+file is version 2: it holds both profiles, says which song each song number in its
+rows meant, and carries what the row of each bundled song remembered (best scores,
+plays, the level played last), so a guitar learner who moves phones keeps the best
+scores on the starter songs. A copy of the app from before singing reads version 1
+only: given a version 2 file it says "Unsupported training data version" and changes
+nothing, and updating that copy is the cure (`SINGING.md` §2, "Backup, restore, reset").
 
 ---
 
@@ -731,7 +737,8 @@ gentle)` in `voicePlan.ts` puts together the voice's values.
 | `stepsEasier` | 0 | 1, on a gentle day (§16.7) | every step exercise starts that many steps under the step reached, as on a comeback day; the warm-up is eased once, not twice; tempos are not touched |
 | `sameDrillBy` | `'generator'` | `'skill'` | twelve singing skills share four generators |
 | `loopWeakBars` | true | false | a bar is not a breath; the song page loops a whole line instead |
-| `maxSteps` | none | per skill, the highest step the singer's range holds | §16.3 |
+| `finishedTakeTurns` | false | true | with one skill left to finish, a finished skill takes every third day as the main exercise and fills the second exercise of a long day (below) |
+| `maxSteps` | none | per skill, the highest step the singer's range holds; the range is the stored one, else the starting range of a lower voice (`rangeToSingIn` in `coach.ts`) | §16.3 |
 | `copy` | `GUITAR_PLANNER_COPY` | `VOICE_PLANNER_COPY` | nothing is "played", and no sentence promises a slower or faster song |
 
 The day is planned from what its template adds up to (not `prefs.dailyMinutes`),
@@ -749,8 +756,26 @@ shows no more than the day asked for, 10 < 20 < 30 holds, and the 30-minute day
 stays well under 30 (a round ends after 8 bars, a block after six rounds, a song after
 three passes). With the ten real songs one case goes a minute over: a ten-minute day
 with the weekly check and three short songs reads 11, because the check keeps its
-five minutes whatever its tasks take (about two minutes of singing). Filling the long days with a second exercise per block is not built. A
-plan without a limit (the guitar's, also when 32 is named) keeps its template minutes.
+five minutes whatever its tasks take (about two minutes of singing). Filling the long
+days with a second exercise per block is not built. A plan without a limit (the
+guitar's, also when 32 is named) keeps its template minutes.
+
+One skill left to finish (`finishedTakeTurns`). Skills rated 90 or more are not in
+line while any skill is still open, so with a single skill left that skill was the
+main exercise every day, and a day with a second exercise had none. The last step of
+"Hold a note steady" (8 beats inside 35 cents, two notes a round) is such a skill for
+a voice that spreads by about 25 cents: in the long runs it was the main exercise 20
+to 25 days running, and a 30-minute day came to about 15 minutes. With the option:
+
+- when every skill in line has been the main exercise two days running (the repeat
+  limit of §6.3), a finished skill takes the day, the one that has waited longest,
+  sung where it was finished (its last step, its target tempo);
+- a day with a second exercise and nothing else in line gets a finished skill for it,
+  from another area if there is one, by turns as well.
+
+While two or more skills are open nothing changes, and once every skill is finished
+the finished skills are the line (§6.3). The guitar does not set the option: there
+the one skill that is left is the main exercise every day, as before.
 
 Two planner rules only singing meets, both about a tier 0 skill that other skills
 build on ("Match a note"; no guitar tier 0 skill is a prerequisite):
@@ -955,7 +980,10 @@ A song has six levels that score the same notes at one speed; the level ladder o
 passes of a song block are fitted to the level about to be sung (an echo level lasts
 about twice the tune). The Coach offers a song when it fits the singer's range in
 some key and each skill it names under `needs` is rated 50 or more
-(`coachOffersSong`). While the course runs a song waits for its lesson; once the
+(`coachOffersSong`). The range is the one the song page sings in (`rangeToSingIn`):
+for a singer without a stored range, whom no screen produces, that is the starting
+range of a lower voice, where the Coach used to take every song as fitting where it
+is written and every ladder as open to its top. While the course runs a song waits for its lesson; once the
 course is ended on the profile the whole course counts (`lessonsForSongs`). On the
 guitar, leaving the course half way still does not open the later songs.
 
@@ -1014,13 +1042,12 @@ real voices is open.
 
 Known and not repaired:
 
-- When a single skill is left under 90 it is the main exercise every day (there is
-  nobody to take turns with, and the finished skills are not in line while one is
-  open), the day has no second exercise, and a 30-minute day is then about 15 minutes.
-  A singer whose notes spread by about 25 cents can stay under 90 on the last step of
-  "Hold a note steady" (8 beats inside 35 cents, two notes a round) for weeks: one
-  simulated singer had it as the main exercise 20 days running. The guitar has the
-  same rule.
+- A singer whose notes spread by about 25 cents can stay under 90 on the last step of
+  "Hold a note steady" (8 beats inside 35 cents, two notes a round) for weeks. It is
+  no longer the main exercise every day (`finishedTakeTurns`, §16.1), but it is still
+  the main exercise two days in three until it is finished, and a round of two notes
+  is a small sample however it is weighed. On the guitar a single skill left under 90
+  is still the main exercise every day.
 - A skill that has just opened can close again when a skill under it dips back under
   60 before the new one was first practised. The floor under a ladder step stops that
   for "Match a note" and the other step skills; a tempo skill has no floor, and a

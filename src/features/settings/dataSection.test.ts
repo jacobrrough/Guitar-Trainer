@@ -4,7 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { db, type SongRecord } from '../../db/db'
+import { db, recordResult, type ScoreRecord, type SongRecord } from '../../db/db'
 import { defaultRange } from '../../music/keys'
 import { BUILT_IN_SONGS } from '../../songs'
 import { VOCAL_SONGS } from '../../songs/vocal'
@@ -33,6 +33,7 @@ import {
 } from './dataSection'
 import { IMPORT_DONE_FOR_SET_UP } from './importConfirm'
 import { SET_UP_NOTICE_MS, clearSetUpNotice, setUpDoor, setUpNotice, takeSetUpNotice } from '../onboarding/wizardState'
+import { songCards, startLevel } from '../sing/singPage'
 import { SettingsPage } from './SettingsPage'
 
 /**
@@ -531,6 +532,127 @@ describe('a backup put in on another phone', () => {
     await restoreBackup(json)
     expect(await dump()).toEqual(before)
     expect((await db.songs.toArray()).map((r) => [r.id, r.builtinId])).toEqual(songs)
+  })
+
+  /**
+   * The best run of each level, the count of plays and the level sung last are kept on the song's row,
+   * where the song page and the library read them, and a backup holds no songs. The backup now says
+   * what each bundled song remembered, and the restore puts it back on the row the song has here.
+   */
+  describe('what a song remembers', () => {
+    const run = (level: number, over: Partial<ScoreRecord> = {}): ScoreRecord => ({ level, score: 2000, accuracy: 1, maxStreak: 20, perfects: 20, goods: 0, misses: 0, speed: 1, date: T0, ...over })
+    const remembered = async (id: string) => (({ bestScores, playCount, lastLevel, lastSpeed }) => ({ bestScores, playCount, lastLevel, lastSpeed }))(await byBuiltin(id))
+
+    /** One run of a song as the song page saves it: the Coach's rows, and the result on the song's row. */
+    async function playedOnThePage(id: string, levelIndex: number, result: ScoreRecord, at: number, sung = false): Promise<void> {
+      await recordSongPlay(await byBuiltin(id), levelIndex, sung ? sungClean() : clean(), SETTINGS, at)
+      await recordResult((await byBuiltin(id)).id, result)
+    }
+
+    /** What the library and the song page show of the songs to sing: each song's levels with their best runs, its plays, and the level it opens on. */
+    async function singerSees(): Promise<unknown> {
+      const rows = (await db.songs.toArray()).filter((r) => r.instrument === 'voice')
+      const voice = (await peekProfile('voice')).voice
+      const { now, later } = songCards(VOCAL_SONGS, voice, rows)
+      const opensOn = Object.fromEntries(rows.map((r) => [r.builtinId, startLevel(r.lastLevel)]))
+      return { cards: [...now, ...later].map((card) => ({ id: card.id, levels: card.levels, plays: card.plays, sung: card.sung })), opensOn }
+    }
+
+    /** A singer with two songs sung on the song page, one of them twice and on two levels. */
+    async function singer(): Promise<void> {
+      await startFirstSteps(GUITAR_SET_UP, T0)
+      await saveVoiceRange({ low: 48, high: 60, easy: 52, source: 'measured', at: 1 })
+      await startFirstSteps(SINGER_SET_UP, T0 + 2000, 'voice')
+      await playedOnThePage('sing-hot-cross-buns', 0, run(1, { perfects: 14, goods: 4, misses: 2 }), T0 + 3000, true)
+      await playedOnThePage('sing-hot-cross-buns', 2, run(3), T0 + 4000, true)
+      await playedOnThePage('sing-mary-lamb', 1, run(2, { perfects: 9, goods: 6, misses: 5 }), T0 + 5000, true)
+    }
+
+    it('reset singing, then the backup put back on the same device: the song page and the library show what they showed', async () => {
+      await singer()
+      voiceSideOn()
+      const json = await exportTrainingData()
+      const showed = await singerSees()
+      expect(JSON.stringify(showed)).toContain('Sung 2 times')
+      expect(JSON.stringify(showed)).toContain('Best so far: 20 of 20 notes')
+      await resetTrainingData('voice')
+      // The reset takes it, as it should: this is what stayed gone before backups carried it.
+      expect(await singerSees()).not.toEqual(showed)
+      expect(await remembered('sing-hot-cross-buns')).toEqual({ bestScores: {}, playCount: 0, lastLevel: null, lastSpeed: 1 })
+      await restoreBackup(json)
+      expect(await singerSees()).toEqual(showed)
+      expect((await remembered('sing-hot-cross-buns')).lastLevel).toBe(3)
+      // Each level a song item calls sung has its best run on the page again.
+      for (const item of Object.values((await loadLearnerModel('voice')).songItems)) {
+        const row = (await db.songs.get(item.songId))!
+        expect(row.bestScores[String(item.level + 1)], `${row.builtinId} level ${item.level}`).toBeDefined()
+      }
+    })
+
+    it('a singer moving phones, the import first on an empty phone: the songs are written, then they remember what was sung', async () => {
+      await singer()
+      voiceSideOn()
+      const json = await exportTrainingData()
+      const showed = await singerSees()
+      await wipe()
+      await restoreBackup(json)
+      expect(await singerSees()).toEqual(showed)
+    })
+
+    it('a guitar learner moving phones keeps the best scores on the starter songs, with the plays and the level played last', async () => {
+      await startFirstSteps(GUITAR_SET_UP, T0)
+      await playedOnThePage('ode-to-joy', 1, run(2, { score: 1500, speed: 0.75 }), T0 + 1000)
+      await playedOnThePage('ode-to-joy', 3, run(4, { score: 900, perfects: 8, goods: 6, misses: 6 }), T0 + 2000)
+      await playedOnThePage('twinkle-twinkle', 0, run(1), T0 + 3000)
+      const there = { ode: await remembered('ode-to-joy'), twinkle: await remembered('twinkle-twinkle') }
+      expect(there.ode).toMatchObject({ playCount: 2, lastLevel: 4, lastSpeed: 1 })
+      expect(Object.keys(there.ode.bestScores)).toEqual(['2', '4'])
+      const json = await exportTrainingData()
+      await wipe()
+      // A song of their own came first on the new phone, so every starter song sits one row further down.
+      const mine = await ownSong('Brought along')
+      await restoreBackup(json)
+      expect(await remembered('ode-to-joy')).toEqual(there.ode)
+      expect(await remembered('twinkle-twinkle')).toEqual(there.twinkle)
+      // A starter song that was never played is as new, and the song they brought is untouched.
+      expect(await remembered('open-strings-groove')).toEqual({ bestScores: {}, playCount: 0, lastLevel: null, lastSpeed: 1 })
+      expect((await db.songs.get(mine))!.playCount).toBe(0)
+      expect((await db.songs.toArray()).filter((r) => r.instrument === 'voice')).toEqual([])
+    })
+
+    it('a starter song that was only ever played from the library, with no run the Coach kept, is written first and remembers it', async () => {
+      await startFirstSteps(GUITAR_SET_UP, T0)
+      await recordResult((await byBuiltin('twinkle-twinkle')).id, run(1, { score: 700 }))
+      const there = await remembered('twinkle-twinkle')
+      const json = await exportTrainingData()
+      await wipe()
+      await restoreBackup(json)
+      expect(await remembered('twinkle-twinkle')).toEqual(there)
+    })
+
+    it('a newer backup without singing, put in on a phone that sings: the singing is gone as the question said, and no song still says it was sung', async () => {
+      // The backup of a phone that only ever played the guitar.
+      await startFirstSteps(GUITAR_SET_UP, T0)
+      await playedOnThePage('ode-to-joy', 1, run(2, { score: 1500 }), T0 + 1000)
+      const json = await exportTrainingData()
+      const odeThere = await remembered('ode-to-joy')
+      await wipe()
+      // This phone sings, and two of its songs were sung on the song page.
+      await singer()
+      voiceSideOn()
+      expect(JSON.stringify(await singerSees())).toContain('Sung 2 times')
+      const rowsBefore = (await db.songs.toArray()).map((r) => [r.id, r.builtinId])
+      await restoreBackup(json)
+      // The singer is gone: the file held none. So is everything the songs to sing remembered of them.
+      expect(await deviceHoldsSinging()).toBe(false)
+      const sung = (await db.songs.toArray()).filter((r) => r.instrument === 'voice')
+      expect(sung.length).toBeGreaterThan(0)
+      for (const row of sung) expect({ bestScores: row.bestScores, playCount: row.playCount, lastLevel: row.lastLevel, lastSpeed: row.lastSpeed }, row.builtinId).toEqual({ bestScores: {}, playCount: 0, lastLevel: null, lastSpeed: 1 })
+      expect(JSON.stringify(await singerSees())).not.toMatch(/Sung \d|Best so far/)
+      // The songs themselves are kept, each under its number, and the guitar's say what the backup says.
+      expect((await db.songs.toArray()).map((r) => [r.id, r.builtinId])).toEqual(rowsBefore)
+      expect(await remembered('ode-to-joy')).toEqual(odeThere)
+    })
   })
 
   /**

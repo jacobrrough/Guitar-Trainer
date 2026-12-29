@@ -125,7 +125,15 @@ function SingingCard() {
           )
         )}
         <div className="mt-4">
-          <Toggle checked={settings.voiceHeadphones} onChange={(v) => updateSettings({ voiceHeadphones: v })} label={SINGING_CARD.headphones} />
+          {/*
+            Every switch of this page is 24 px high. This one is made 44 px for a finger from the
+            outside (the rule reaches the switch's own button), so the shared switch and the guitar's
+            rows stay as they are. Not with a label around it: a switch inside a label loses its name
+            for a screen reader, which then takes the name from the label and finds only the switch in it.
+          */}
+          <div className="[&>button]:min-h-11">
+            <Toggle checked={settings.voiceHeadphones} onChange={(v) => updateSettings({ voiceHeadphones: v })} label={SINGING_CARD.headphones} />
+          </div>
           <p className="mt-1 text-xs text-muted" data-testid="singing-headphones-hint">
             {settings.voiceHeadphones ? SINGING_CARD.headphonesOn : SINGING_CARD.headphonesOff}
           </p>

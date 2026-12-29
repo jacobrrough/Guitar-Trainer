@@ -22,6 +22,7 @@ import { renderExerciseBacking } from '../../training/exercises/backing'
 import { instrumentOfLessonId, skillById } from '../../training/instruments'
 import type { AttemptResult } from '../../training/types'
 import { useProfile } from '../../training/useTraining'
+import { PlayerOverlay } from '../play/NotCountedCard'
 import { Player, type PlayerHandle } from '../play/Player'
 import { runVerdict, type RunVerdict } from '../play/runVerdict'
 import type { ScoreSummary } from '../play/scoring'
@@ -29,14 +30,6 @@ import { useHeld } from '../play/useHeld'
 import { resultRecord } from '../sing/singPage'
 import { COMES_LATER, FELT_COPY, KEY_LOWERED_LINE, asksHowItFelt, feltReply, hitFraction, practiceNote, practiceTrouble, roundCopy, songHint, songNote } from './lessonUtils'
 import { getLessonProgress, patchLessonProgress } from '../../lessons/store'
-
-function Overlay({ testId, children }: { testId: string; children: ReactNode }) {
-  return (
-    <div className="absolute inset-0 flex items-center justify-center overflow-y-auto bg-bg/85 p-4" data-testid={testId}>
-      <div className="w-full max-w-md rounded-2xl border border-line bg-panel p-5 text-center shadow-xl sm:p-6">{children}</div>
-    </div>
-  )
-}
 
 /** Share of a lesson song's notes that must be hit for the song to count as played (or sung). */
 const SONG_PLAYED_FRACTION = 0.5
@@ -66,8 +59,11 @@ interface Feedback {
  * The result of a round, over the player. The words are chosen in `roundCopy`, by the lesson's course:
  * a guitarist reads what this card always said, a singer how many notes they were on and one tip, and
  * never a line about timing. `voice` is the sung chart's word about itself; `children` come after the tip.
+ *
+ * It lies in the player's own overlay (`PlayerOverlay`), which lets a card taller than a phone held
+ * sideways be scrolled from its first line. (Exported for the test that holds it to that.)
  */
-function FeedbackCard({
+export function FeedbackCard({
   lesson,
   feedback,
   note,
@@ -89,7 +85,7 @@ function FeedbackCard({
   const settings = useSettings()
   const copy = roundCopy(lesson, feedback, { skillTips, voice })
   return (
-    <Overlay testId="lesson-feedback">
+    <PlayerOverlay testId="lesson-feedback">
       <h2 className="text-2xl font-bold" data-testid="lesson-score" data-verdict={feedback.verdict}>
         {copy.title}
       </h2>
@@ -114,7 +110,7 @@ function FeedbackCard({
           Continue
         </Button>
       </div>
-    </Overlay>
+    </PlayerOverlay>
   )
 }
 

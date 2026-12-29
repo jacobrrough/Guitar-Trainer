@@ -3,13 +3,15 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_RANGES } from '../../music/keys'
 import { VOICE_LEVELS } from '../../songs/vocal/levels'
-import { meetsCriteria } from '../../training/assessment'
+import { checkpointTasks, meetsCriteria } from '../../training/assessment'
 import { TEST_PASS, VOICE_TEST_PASS } from '../../training/constants'
 import { SKILLS } from '../../training/skills'
 import type { AttemptResult, LearnerModel, SkillDef, SkillState, TestRecord, TestTask, TestType } from '../../training/types'
+import { voiceCheckOptions } from '../../training/voicePlan'
 import { VOICE_SKILLS } from '../../training/voiceSkills'
 import { voiceResultCopy } from '../play/voice/voiceCopy'
 import type { NoteReason, VoiceScoreSummary } from '../play/voice/voiceTracker'
+import { blockPaceText, paceOf } from '../today/todayUtils'
 import { TaskCard, TaskIntro, TaskResultCard } from './TaskIntro'
 import { TestReportView } from './TestReportView'
 import {
@@ -166,7 +168,7 @@ const SUNG_TEMPO: TestTask = {
   ...SUNG_STEP,
   id: 'checkpoint-02',
   title: STEPS.name,
-  instructions: `Sing ${STEPS.name} at 66 bpm.`,
+  instructions: `Sing ${STEPS.name}.`,
   skillIds: [STEPS.id],
   generatorId: 'voicePattern',
   params: { tempo: 66, bars: 8 },
@@ -458,8 +460,70 @@ describe('a sung task: what is said before it', () => {
     expect(taskPace({ ...SUNG_STEP, params: { tempo: 60, bars: 8 } }, 'voice').value).toBe(HOLD.steps?.[0].label)
   })
 
-  it('an exercise that speeds up says how fast', () => {
-    expect(taskPace(SUNG_TEMPO, 'voice')).toEqual({ label: 'Speed', value: '66 bpm' })
+  it('an exercise that speeds up says how quick it is in a word, never in beats a minute', () => {
+    // The card read "Sing Step up and down at 66 bpm." over a tile "Speed 66 bpm": a unit no singing lesson uses or explains.
+    expect(taskPace(SUNG_TEMPO, 'voice')).toEqual({ label: 'Pace', value: 'Slow' })
+    const text = card(SUNG_TEMPO)
+    expect(text).toContain('Pace')
+    expect(text).toContain('Slow')
+    expect(text.join(' ')).not.toMatch(/bpm|tempo|speed|\b66\b/i)
+    // The same three paces a block of Today is told in, changing at the same tempos.
+    const at = (tempo: number) => taskPace({ ...SUNG_TEMPO, params: { ...SUNG_TEMPO.params, tempo } }, 'voice')
+    expect([54, 60, 69].map((t) => at(t).value)).toEqual(['Slow', 'Slow', 'Slow'])
+    expect([70, 88, 99].map((t) => at(t).value)).toEqual(['Steady', 'Steady', 'Steady'])
+    expect([100, 132].map((t) => at(t).value)).toEqual(['Lively', 'Lively'])
+    for (const tempo of [40, 54, 60, 69, 70, 88, 99, 100, 132]) {
+      expect(at(tempo).label).toBe('Pace')
+      expect(at(tempo).value.toLowerCase(), `${tempo}`).toBe(paceOf(tempo))
+      // The line of the same exercise as a block of Today, at the same tempo.
+      const block = { id: 'voice-2026-11-23-1-focus', kind: 'focus', status: 'pending', minutes: 4, skillId: STEPS.id, generatorId: 'voicePattern', tempo, params: { tempo, bars: 8 }, reps: 3, reason: '' } as const
+      expect(blockPaceText(block), `${tempo}`).toMatch(new RegExp(paceOf(tempo) === 'slow' ? 'slowly' : paceOf(tempo)))
+    }
+  })
+
+  it('the sentence of the task as the check builds it for a singer names no tempo either', () => {
+    const tasks = checkpointTasks({ skills: {}, songItems: {}, profile: { id: 2, goals: [], dailyMinutes: 20, startedAt: 0, streak: 0, longestStreak: 0, sessionsSinceTest: 0 } }, VOICE_SKILLS, [], 0, STEPS.id, voiceCheckOptions())
+    expect(tasks.map((t) => t.skillIds[0])).toEqual([STEPS.id])
+    const text = card(tasks[0])
+    expect(text).toContain(`Sing ${STEPS.name}.`)
+    expect(text.join(' ')).not.toMatch(/bpm|tempo|speed/i)
+    // The number the task is built at is nowhere on the card.
+    expect(tasks[0].params.tempo).toBe(STEPS.startTempo)
+    expect(text.join(' ')).not.toContain(String(STEPS.startTempo))
+  })
+
+  it('whichever singing skill is checked, and however far the singer has come with it, the card names no beats a minute', () => {
+    // Not one hand-written task: the first task of the check as it is built for every skill, from a
+    // singer who has just begun with it to one who is past where it ends.
+    const singer = (state: SkillState): LearnerModel => ({ skills: { [state.skillId]: state }, songItems: {}, profile: { id: 2, goals: [], dailyMinutes: 20, startedAt: 0, streak: 0, longestStreak: 0, sessionsSinceTest: 0 } })
+    const paces = new Set<string>()
+    let cards = 0
+    for (const skill of VOICE_SKILLS) {
+      const ladder = skill.steps ?? []
+      const reached: Partial<SkillState>[] = ladder.length > 0 ? ladder.map((_, step) => ({ step })) : [{}, { tempoCeiling: skill.minTempo ?? skill.startTempo }, { tempoCeiling: skill.targetTempo }, { tempoCeiling: skill.targetTempo + 40 }]
+      for (const far of reached) {
+        const state: SkillState = { skillId: skill.id, rating: 50, confidence: 1, tempoCeiling: 0, ease: 2.3, intervalDays: 0, plateauStep: 0, attempts: 0, ...far }
+        const [task] = checkpointTasks(singer(state), VOICE_SKILLS, [], 0, skill.id, voiceCheckOptions())
+        const where = `${skill.id} ${JSON.stringify(far)}`
+        expect(task.skillIds, where).toEqual([skill.id])
+        const text = card(task).join(' ')
+        expect(text, where).not.toMatch(/bpm|tempo|speed/i)
+        const pace = taskPace(task, 'voice')
+        if (ladder.length > 0) {
+          expect(pace.label, where).toBe('This step')
+          expect(ladder.map((s) => s.label), where).toContain(pace.value)
+        } else {
+          // The number the task is built at is nowhere on the card; its pace is one of the three words.
+          expect(text, where).not.toMatch(new RegExp(`\\b${task.params.tempo}\\b`))
+          expect(pace, where).toEqual({ label: 'Pace', value: { slow: 'Slow', steady: 'Steady', lively: 'Lively' }[paceOf(task.params.tempo)] })
+          paces.add(pace.value)
+        }
+        cards++
+      }
+    }
+    expect(cards).toBeGreaterThan(VOICE_SKILLS.length)
+    // The skills that speed up are sung at all three paces, so none of the three words went unlooked at.
+    expect([...paces].sort()).toEqual(['Lively', 'Slow', 'Steady'])
   })
 
   it('a song names its level by name: a song to sing has one speed', () => {
@@ -474,11 +538,11 @@ describe('a sung task: what is said before it', () => {
       expect(VOICE_LEVELS.map((l) => l.name)).toContain(pace.value)
     }
     expect(taskPace({ ...SUNG_SONG, params: { ...SUNG_SONG.params, level: 99 } }, 'voice').value).toBe(VOICE_LEVELS.at(-1)?.name)
-    // A skill nobody knows, or none at all: there is no ladder to name a step of.
-    expect(taskPace({ ...SUNG_STEP, skillIds: ['voice.retired'] }, 'voice')).toEqual({ label: 'Speed', value: '60 bpm' })
-    expect(taskPace({ ...SUNG_STEP, skillIds: [] }, 'voice')).toEqual({ label: 'Speed', value: '60 bpm' })
+    // A skill nobody knows, or none at all: there is no ladder to name a step of. The pace is said in a word, as for any singer.
+    expect(taskPace({ ...SUNG_STEP, skillIds: ['voice.retired'] }, 'voice')).toEqual({ label: 'Pace', value: 'Slow' })
+    expect(taskPace({ ...SUNG_STEP, skillIds: [] }, 'voice')).toEqual({ label: 'Pace', value: 'Slow' })
     // A guitar skill has no steps, whoever asks.
-    expect(taskPace(GUITAR_TASK, 'voice')).toEqual({ label: 'Speed', value: '60 bpm' })
+    expect(taskPace(GUITAR_TASK, 'voice')).toEqual({ label: 'Pace', value: 'Slow' })
   })
 
   it('the guitar card keeps its tempo for every kind of task', () => {

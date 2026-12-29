@@ -41,14 +41,14 @@
 
 ## Singing
 
-<!-- RELEASE STATUS: the one sentence below is what changes when VOICE_RELEASED in src/app/features.ts becomes true
-     (then: "Status: released; the singing side shows on every device."), together with item 3 of "Next for singing". -->
-**Status:** the singing side is in every build and hidden: it shows only on a device that stores `'1'` under the localStorage key `gt.voice`, because `VOICE_RELEASED` in `src/app/features.ts` is `false`.
+**Status:** released. The singing side shows on every device: `VOICE_RELEASED` in `src/app/features.ts` is `true`. "What the release changed" below is the record of that step.
 
 What is in it (`SINGING.md` has the detail):
 
-- One app, two instruments: a "Guitar | Singing" switch, a second profile, and one plan a
-  day for each. Guitar data is not rewritten; a backup holds both.
+- One app, two instruments: a "Guitar | Singing" switch, a line on the first screen of the
+  set-up for someone who came to sing, a second profile, and one plan a day for each. Guitar
+  data is not rewritten; a backup holds both, says which song each of its rows meant, and
+  carries what the bundled songs remembered.
 - Scoring for a voice: the share of each note sung inside a band of cents, in any octave,
   with the app's own starting notes never credited. Proven with a computed singer through
   the app's analyser (in tune, flat, sharp, another octave, vibrato, late, quiet, one held
@@ -57,12 +57,15 @@ What is in it (`SINGING.md` has the detail):
   placed in the singer's own easy notes.
 - Twelve singing skills with generated call-and-answer exercises. Skills where slower is
   not easier keep one tempo and climb a ladder of steps.
-- Ten songs to sing at six levels, arranged for the singer's key and rendered when opened;
-  nothing is stored per key.
+- Ten songs to sing at six levels, arranged for the singer's key and rendered when opened,
+  in the worker; nothing is stored per key.
 - A ten-lesson First steps course for singing, the Coach's daily plan, a weekly check,
   progress and settings for a singer.
-- A first browser proof (`npm run test:singer`): one sung exercise in the real player,
-  sung in tune, flat and not at all, with and without the app's own sound in the microphone.
+- A browser proof (`npm run test:singer`): one sung exercise in the real player, sung in
+  tune, flat and not at all, with and without the app's own sound in the microphone; and a
+  walk through the whole singing side in nine parts, each on a fresh device: the set-up, the
+  first three lessons, a day's plan, a song, the weekly check, a backup with a reset and a
+  restore, and back to the guitar with every guitar row unchanged.
 
 Left out on purpose:
 
@@ -84,33 +87,56 @@ Known limits:
   headset's microphone (16 kHz) that is 128 ms: a low voice with a wide vibrato is counted
   but not clean, a singer steadily 60 cents off on quick notes is given up to 4 notes in
   18, and the count-in check can miss a faint speaker (the second check still catches it).
-- A sung song is arranged and rendered on the main thread after the page has painted;
-  only its chords are rendered in the worker. On a slow phone the page does not answer
-  for that moment.
+- A sung song's sound is made in the worker; its arrangement is made on the page, and
+  without a worker, or once it has failed, everything is. On a slow phone the page does
+  not answer for that moment.
+- A new person is not asked what they came to learn on a screen of its own: the app opens
+  on the guitar set-up, whose first screen has one line for a person who came to sing.
+- A backup made by this version is refused by a copy of the app from before singing
+  ("Unsupported training data version"); nothing is changed, and updating that copy is the
+  cure.
 - The ten tunes were written from memory by two engineers, one after the other, and
   compared with the guitar bundle where a tune is shared. No score library could be
   reached, so none is checked against a published score.
 - Nobody has listened to the guide voice or to the level of the chords under it.
-- The browser proof covers one exercise on a hidden page. The set-up, a lesson, a song
-  and a day's plan are covered by unit tests and simulations only.
+- The browser walk sings with a computed voice in Chromium. It shows that the screens hold
+  together, not how they feel on a phone.
+
+What the release changed (the record of the step, for whoever takes it back or repeats it for another side):
+
+- `VOICE_RELEASED` in `src/app/features.ts` became `true`. Nothing else in the app had to
+  change for the side to show: every door asks `voiceEnabled()`.
+- The first screen of the guitar set-up got its line to singing, and a device that only
+  sings got the way back from it. Before, a new person was never asked, and a singer who
+  tapped "Guitar" could only leave through "Skip setup".
+- The cases that pin the flag change with it: the block "the voice side is released" in
+  `src/training/instruments.test.ts`, and the one case of the fixture writer
+  (`src/features/play/voice/e2eVoiceFixtures.test.ts`) that reads the flag as it was
+  written before the release. The test files that say what the screens do with the side
+  on and off switch it by hand, so they hold whatever the flag says
+  (`wizardState.test.ts`, `songs.test.ts`, `dataSection.test.ts`,
+  `importConfirm.test.ts`).
+- The hidden page `/voice-check` stayed hidden: it is registered by the stored key
+  (`voicePreviewKey()`), not by the release, so the check of `e2e/singer.mjs` that the page
+  does not exist without the key holds as it did. Its seeded learners refuse a device
+  that has a learner.
+- The documents that said "hidden", "preview" or "not released" were rewritten: `README.md`,
+  `SINGING.md`, `ARCHITECTURE.md`, `IOS.md`, `BEGINNER_EXPERIENCE.md` and this file. The
+  descriptions in `index.html` and the manifest already said guitar and singing.
+- Run on a private build with the flag true: the smoke test on desktop and as an iPhone 15,
+  the virtual student, and the virtual singer.
 
 Next for singing:
 
 1. **The device checks** in `SINGING.md` §11, with a real voice on a real phone, and
    recordings of real singers to retune the gates from.
-2. **A full browser walk** in `e2e/singer.mjs`: set-up, lessons 1 to 3, a song, a planned
-   block, with guitar data beside it unchanged.
-3. **Release**: flip `VOICE_RELEASED`, change the two cases in
-   `src/training/instruments.test.ts` that pin it off and the "hidden" check of
-   `e2e/singer.mjs` in the same commit, and decide whether `/voice-check` stays.
-4. **A shorter detector window at low sample rates** (1024 samples with a hop of 256 at
+2. **A first screen that asks** "What would you like to learn?" with two equal choices, in
+   place of the line on the guitar set-up.
+3. **A shorter detector window at low sample rates** (1024 samples with a hop of 256 at
    24 kHz and below, with `VOICE.hopSamples` and `VOICE.windowCentreSamples` following).
    It changes the guitar's detector as well and needs a real headset to judge.
-5. **Sung songs rendered in a worker.** The worker's client is private to
-   `src/audio/guitar.ts`, and a worker that imports `render.ts` would import its own
-   spawner, so the pure render functions have to move to a file of their own first.
-6. **The tunes against a score**, and the guide voice by ear.
-7. The skills left out above, once the tracker can measure what they need.
+4. **The tunes against a score**, and the guide voice by ear.
+5. The skills left out above, once the tracker can measure what they need.
 
 ## Next
 

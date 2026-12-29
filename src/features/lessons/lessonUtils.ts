@@ -4,12 +4,14 @@ import { lessonVocalSongHint } from '../../lessons/material'
 import type { Lesson, LessonPlay, LessonProgress, LessonSongView } from '../../lessons/types'
 import type { RangeEdges } from '../../music/keys'
 import { songKey, vocalSong, type VocalSong } from '../../songs/vocal'
+import { GOOD_HIT_WEIGHT, REP_UP_ACCURACY } from '../../training/constants'
 import { instrumentOfLessonId, profileIdFor, type InstrumentId } from '../../training/instruments'
 import type { Profile } from '../../training/types'
 import { voiceIsSetUp } from '../../training/voicePlan'
 import { NOT_COUNTED, notCountedCopy, type RunVerdict } from '../play/runVerdict'
 import type { ScoreSummary } from '../play/scoring'
-import { voiceResultCopy } from '../play/voice/voiceCopy'
+import { VOICE_CLOSER, VOICE_CLOSER_BY_EAR, everyNoteCounted, voiceResultCopy } from '../play/voice/voiceCopy'
+import { closerLine } from '../sing/singPage'
 import { MATCH_COPY } from '../voice/noteMatch'
 import { RANGE_COPY } from '../voice/rangeFinder'
 
@@ -246,13 +248,28 @@ export function songHint(lesson: Lesson, play: LessonPlay, description = ''): st
 /**
  * The closing line of a lesson. The lesson's own line says what the learner played or sang, so it is
  * only shown when the song really was; someone who carried on without it is told so, kindly.
+ *
+ * The same holds for "Meet the note", the one tool with a way past it on its first screen ("Skip this
+ * for now", before a note has sounded). Skipping moves the lesson on, as it should: nothing in a tool
+ * is scored. But the lesson's line says the singer listened and looked for the note with their voice,
+ * so after a skip (`how.toolSkipped`) another line stands there. The guitar's lessons, the tuner
+ * included, read as they always did.
+ *
+ * The trap in that other line: the same link stands under every note of the tool, and the lesson is not
+ * told how far the singer came before they tapped it. So the line says the tool is not finished, which
+ * is true before the first note and after two of the three, and not that the note was never met.
  */
-export function doneText(lesson: Lesson, progress: Pick<LessonProgress, 'playDone'> | null | undefined): string {
-  if (!lesson.play || progress?.playDone) return lesson.done
-  if (instrumentOfLessonId(lesson.id) === 'voice') {
-    return 'You have been through this lesson, but its song has not been sung all the way yet. Open the lesson again whenever you like and sing it.'
+export function doneText(lesson: Lesson, progress: Pick<LessonProgress, 'playDone'> | null | undefined, how: { toolSkipped?: boolean } = {}): string {
+  const sung = instrumentOfLessonId(lesson.id) === 'voice'
+  if (lesson.play && !progress?.playDone) {
+    return sung
+      ? 'You have been through this lesson, but its song has not been sung all the way yet. Open the lesson again whenever you like and sing it.'
+      : 'You have been through this lesson, but its song has not been played all the way yet. Open the lesson again whenever you like and play it.'
   }
-  return 'You have been through this lesson, but its song has not been played all the way yet. Open the lesson again whenever you like and play it.'
+  if (how.toolSkipped && lessonTool(lesson) === 'match') {
+    return `You have been through this lesson, but "${MATCH_COPY.title}" is not finished yet. Open the lesson again whenever you like and find the note with your voice.`
+  }
+  return lesson.done
 }
 
 /** All "If … then …" mistakes of a lesson's cards, in card order. */
@@ -292,18 +309,44 @@ export interface RoundCopy {
 }
 
 /**
+ * What is left to do after a sung run in which every note counted and the run was still not a clean
+ * one; null for every other run.
+ *
+ * The trap: "how many notes were on the note" is not what the Coach counts. A note only just inside its
+ * band is on the note and counts for four fifths, so a round sung 60 cents over every note read "10 of
+ * 10 notes" and then "Lovely. You were right on the notes.", with not one note right on. Clean is asked
+ * as the Coach asks it of what was sung: of a round of an exercise, whether the next round would move
+ * up (`REP_UP_ACCURACY`, as the card of a block asks on Today); of the lesson's song (`song`), whether
+ * its level is done well (`closerLine`, as the song page asks). So the lesson, Today and the song page
+ * say the same of the same run.
+ *
+ * On a tune echoed by ear (`voice.hideAnswers`) no bar is drawn before its note was judged, so a round
+ * says it without the dot and the bars.
+ */
+function sungCloser(summary: ScoreSummary, song: boolean, voice: Pick<VoiceChart, 'hideAnswers'> | undefined): string | null {
+  if (song) return closerLine(summary)
+  if (!everyNoteCounted(summary)) return null
+  const counted = (summary.perfects + GOOD_HIT_WEIGHT * summary.goods) / (summary.perfects + summary.goods)
+  if (counted >= REP_UP_ACCURACY) return null
+  return voice?.hideAnswers ? VOICE_CLOSER_BY_EAR : VOICE_CLOSER
+}
+
+/**
  * The words on the result card of a round (a practice round or the lesson's song).
  *
  * A singer reads how many notes they were on, and one tip: what the run itself showed (under the note,
- * not heard, an octave lower) when it showed something, otherwise a tip for the round (`tipFor`).
+ * not heard, an octave lower) when it showed something; else what is left to do when every note
+ * counted and the run was not a clean one (`sungCloser`); otherwise a tip for the round (`tipFor`),
+ * whose kind word is so kept for a run that was clean.
  * There is no line about timing for a singer: being a little behind the click is not what they need to
  * hear about. `about.voice` is the chart's own word about itself (`chart.voice`), so a round of slides
- * is never told not to slide.
+ * is never told not to slide. `about.skillTips` are the tips of the skill a practice round drills; the
+ * lesson's song has no skill and hands none over, which is how the two are told apart here.
  */
 export function roundCopy(
   lesson: Lesson,
   run: { verdict: RunVerdict; summary: ScoreSummary; fraction: number; round: number },
-  about: { skillTips?: string[]; voice?: Pick<VoiceChart, 'glide'> } = {},
+  about: { skillTips?: string[]; voice?: Pick<VoiceChart, 'glide' | 'hideAnswers'> } = {},
 ): RoundCopy {
   const sung = instrumentOfLessonId(lesson.id) === 'voice'
   if (run.verdict !== 'counted') {
@@ -320,7 +363,7 @@ export function roundCopy(
   const tip = tipFor(lesson, run.fraction, run.round, about.skillTips)
   if (!sung) return { title: feedbackLine(run.summary), body: null, tip }
   const said = voiceResultCopy(run.summary, about.voice)
-  return { title: said.line, body: null, tip: said.tip ?? tip }
+  return { title: said.line, body: null, tip: said.tip ?? sungCloser(run.summary, about.skillTips === undefined, about.voice) ?? tip }
 }
 
 /** Under the result of a practice round: whether it is enough to move on. The same words for both courses. */

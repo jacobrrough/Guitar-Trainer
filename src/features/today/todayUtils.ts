@@ -111,6 +111,18 @@ export function blockTitle(block: Block, songTitle?: string, simple = false): st
   }
 }
 
+/** How quick an exercise is, as a learner is told it where the number of beats a minute would mean nothing to them. */
+export type Pace = 'slow' | 'steady' | 'lively'
+
+/**
+ * The pace of a tempo. Asked here by every screen that puts a tempo into words (the line of a block on
+ * Today, the card of a task in a singer's check), so the same exercise is never "steady" on one screen
+ * and "slow" on the next.
+ */
+export function paceOf(tempo: number): Pace {
+  return tempo < 70 ? 'slow' : tempo < 100 ? 'steady' : 'lively'
+}
+
 /**
  * Plain-words pace line for an exercise block (the bpm lives in the block runner's Details).
  * A step exercise has no pace to speak of (its tempo never changes): the line names its first step.
@@ -120,7 +132,8 @@ export function blockPaceText(block: Block): string | null {
   const step = stepLabel(skillById(block.skillId), block.params.step)
   if (step !== null) return `First round: ${step}`
   const slowly = instrumentOfSkillId(block.skillId) === 'voice' ? 'Sing it slowly, with the clicks' : 'Play it slowly, with the clicks'
-  return block.tempo < 70 ? slowly : block.tempo < 100 ? 'At a steady pace, with the clicks' : 'At a lively pace, with the clicks'
+  const pace = paceOf(block.tempo)
+  return pace === 'slow' ? slowly : pace === 'steady' ? 'At a steady pace, with the clicks' : 'At a lively pace, with the clicks'
 }
 
 /**
@@ -139,11 +152,17 @@ export function blockPath(block: Block): string {
  * A singer's song opens on its own page, on the level the card is about. One card ("Time to sing a
  * song") names a song and no level: that one opens where the song was last sung. A singer has the
  * weekly check alone and no sound-sync card (a sung result does not depend on the sync).
+ *
+ * `rested` says the singer ended this day with "My voice is tired". The cards keep their words, and
+ * none of them has a button until tomorrow: "Sing" right under "Resting today. Good call." asked for
+ * the very thing the day was ended to avoid. Only a singer has such a day; a guitarist's buttons do
+ * not look at it.
  */
-export function adviceAction(rec: Pick<Recommendation, 'id' | 'action'>, instrument: InstrumentId, blocks: Block[] | undefined): { label: string; to: string } | null {
+export function adviceAction(rec: Pick<Recommendation, 'id' | 'action'>, instrument: InstrumentId, blocks: Block[] | undefined, rested = false): { label: string; to: string } | null {
   const a = rec.action
   if (!a) return null
   const sung = instrument === 'voice'
+  if (sung && rested) return null
   switch (a.type) {
     case 'calibrate':
       return sung ? null : { label: 'Calibrate', to: '/settings?calibrate=1' }

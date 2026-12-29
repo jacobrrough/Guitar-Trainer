@@ -28,6 +28,7 @@ import {
   timingWords,
   minutesThisWeek,
   noneDone,
+  paceOf,
   pct,
   repSummaryText,
   streakText,
@@ -211,6 +212,17 @@ describe('blockPaceText: the line under the title', () => {
     expect(blockPaceText({ ...exBlock, skillId: 'fret.chromatic', tempo: 110 } as Block)).toBe('At a lively pace, with the clicks')
   })
 
+  it('takes the pace from the one place that names it, so a check says the same of the same tempo', () => {
+    expect([54, 60, 69.9].map(paceOf)).toEqual(['slow', 'slow', 'slow'])
+    expect([70, 88, 99.9].map(paceOf)).toEqual(['steady', 'steady', 'steady'])
+    expect([100, 132].map(paceOf)).toEqual(['lively', 'lively'])
+    // The line of a block changes its words exactly where the pace changes its name.
+    const line = (tempo: number) => blockPaceText(sung('voice.pitch.steps', { tempo }))
+    for (const tempo of [40, 54, 60, 69, 70, 71, 88, 99, 100, 101, 132]) {
+      expect(line(tempo), `${tempo}`).toMatch({ slow: /slowly/, steady: /steady/, lively: /lively/ }[paceOf(tempo)])
+    }
+  })
+
   it('has nothing to say about a song or a check', () => {
     expect(blockPaceText(sungSong())).toBeNull()
   })
@@ -349,6 +361,30 @@ describe('adviceAction: the button on a card of advice', () => {
   it('takes a singer to the block of a step exercise, which carries no tempo', () => {
     const plan: Block[] = [sung('voice.pitch.hold')]
     expect(adviceAction(rec({ type: 'practice', skillId: 'voice.pitch.hold' }, 'step-ratchet'), 'voice', plan)).toEqual({ label: 'Go to block', to: '/today/block/voice-2026-11-23-1-focus' })
+  })
+
+  it('offers a singer nothing to tap on a day ended with "My voice is tired": the cards keep their words, the buttons wait until tomorrow', () => {
+    const plan: Block[] = [sung('voice.pitch.hold')]
+    const cards: [Recommendation['action'], string][] = [
+      [{ type: 'song', songId: 31, level: 2, speed: 1 }, 'song-level-up'],
+      [{ type: 'song', songId: 31, level: 1, speed: 1 }, 'play-music'],
+      [{ type: 'test', test: 'checkpoint' }, 'test-due'],
+      [{ type: 'practice', skillId: 'voice.pitch.hold' }, 'step-ratchet'],
+    ]
+    for (const [action, id] of cards) {
+      // On any other day each of these cards has its button...
+      expect(adviceAction(rec(action, id), 'voice', plan), id).not.toBeNull()
+      expect(adviceAction(rec(action, id), 'voice', plan, false), id).not.toBeNull()
+      // ...and under "Resting today" none of them asks for another note.
+      expect(adviceAction(rec(action, id), 'voice', plan, true), id).toBeNull()
+    }
+  })
+
+  it('a guitarist has no such day: their buttons are what they always were, whatever is handed over', () => {
+    expect(adviceAction(rec({ type: 'song', songId: 7, level: 2, speed: 0.85 }), 'guitar', blocks, true)).toEqual({ label: 'Play song', to: '/play/7' })
+    expect(adviceAction(rec({ type: 'test', test: 'monthly' }), 'guitar', blocks, true)).toEqual({ label: 'Start test', to: '/test/monthly' })
+    expect(adviceAction(rec({ type: 'practice', skillId: 'nope', tempo: 80 }), 'guitar', blocks, true)).toEqual({ label: 'Go to block', to: '/today/block/b1' })
+    expect(adviceAction(rec({ type: 'calibrate' }), 'guitar', blocks, true)).toEqual({ label: 'Calibrate', to: '/settings?calibrate=1' })
   })
 
   it('never says "play" to a singer', () => {

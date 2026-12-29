@@ -6,8 +6,8 @@ scored in real time. Comes with a chromatic tuner and a metronome. No account, n
 subscription, no servers: your audio and progress never leave your device.
 
 The same app also teaches singing: finding your easy notes, a ten-lesson course, daily
-practice and ten songs, scored on whether you are on the note. That side is built and
-still hidden behind a preview key; see [Try singing before it is released](#try-singing-before-it-is-released).
+practice and ten songs, scored on whether you are on the note. See
+[Singing](#singing) for how to start and what to know about it.
 
 > Status: early but playable (v0.1). See [docs/ROADMAP.md](docs/ROADMAP.md) for what's next.
 
@@ -60,7 +60,7 @@ still hidden behind a preview key; see [Try singing before it is released](#try-
 - **Installable PWA** – offline-capable service worker, home-screen icons, iOS audio
   session handling, wake lock, phone layout with tap-to-pause, and an icon badge while
   today's session is still waiting.
-- **Singing (preview, hidden until released)** – a "Guitar | Singing" switch turns the app
+- **Singing** – a "Guitar | Singing" switch turns the app
   into a singing trainer with its own profile, plan and progress. A range finder (hum one
   note, slide down and up) finds your easy notes, and every exercise and song is placed
   inside them. Notes are drawn as bars on pitch lanes with a dot for your voice; a note
@@ -99,40 +99,47 @@ npm run build      # production build in dist/
 npm run preview    # serve the production build
 npm run test:e2e   # Playwright smoke test against the build (uses a fake microphone)
 npm run test:student   # a recorded guitar "plays" calibration, lesson 1, songs and a day's plan into the real app
-npm run test:singer    # a computed voice "sings" one exercise into the real app: in tune, flat and not at all
+npm run test:singer    # a computed voice sings into the real app: one exercise in every way that matters, then a walk through the whole singing side
 npm run typecheck
 npm run typecheck:tests   # the test files, which the app build leaves out
 ```
 
 `test:student` and `test:singer` build the app first. `E2E_OUTPUT=<folder>` sends their
-rendered takes and screenshots somewhere other than `e2e/output`.
+rendered takes and screenshots somewhere other than `e2e/output`. The singer's two parts run
+side by side (about nine minutes); `JOBS=1` runs them one after the other, and
+`ONLY=<part>` runs one part of the walk (`set-up`, `lessons`, `today`, `song`, `check`,
+`backup` …) or `proof` for the first part alone.
 
 Deploying is a static upload of `dist/`. The included GitHub Actions workflow runs the tests and
 publishes to GitHub Pages on every push to `main` (enable it once in *Settings → Pages →
 Source: GitHub Actions*). For hosting under a sub-path, build with `BASE_PATH=/your-path/`.
 
-## Try singing before it is released
+## Singing
 
-The singing side ships in every build and stays out of sight until `VOICE_RELEASED` in
-`src/app/features.ts` is set to `true`. To look at it on one device, open the app, run this
-in the browser console, and reload:
+Singing is part of the app on every device. A "Guitar | Singing" switch stands above Today,
+Songs and Progress (under the app's name on a wide screen), and the first screen of the
+set-up has a line for someone who came to sing: **I am here to sing**. Either way the singing
+set-up starts: a few questions, a microphone check and the range finder. Guitar and singing
+each have their own profile, plan and progress, and neither touches the other's data.
+
+What to know before relying on it: the scoring of singing is proven with a computed singer,
+a model of a voice that goes through the same analyser and tracker as a microphone would,
+and in a browser, where that singer sings one exercise in every way that matters and then
+walks through the whole singing side: the set-up, the first lessons, a day's plan, a song,
+the weekly check, a backup and a reset. No person has sung into it and it has not run on a
+phone. The model has no vocal fry, no break into the light voice and no child's voice. The
+checks that need a real phone and a real voice are listed in
+[docs/SINGING.md](docs/SINGING.md) §11, and the limits that are known in §12.
+
+For checking by hand there is a hidden page, `/#/voice-check`: one sung exercise in the real
+player, with the result on the page. It exists only on a device where this was run in the
+browser console (and the app reloaded):
 
 ```js
 localStorage.setItem('gt.voice', '1')
 ```
 
-A "Guitar | Singing" switch appears above Today, Songs and Progress (under the app's name on
-a wide screen). Tap **Singing** and the
-set-up starts: a few questions, a microphone check and the range finder. Your guitar data is
-not touched, and `localStorage.removeItem('gt.voice')` hides the singing side again (what you
-sang stays stored).
-
-What to know before relying on it: the scoring of singing is proven with a computed singer,
-a model of a voice that goes through the same analyser and tracker as a microphone would,
-plus one exercise sung into the real app in a browser. No person has sung into it and it has
-not run on a phone. The model has no vocal fry, no break into the light voice and no child's
-voice. The checks that need a real phone and a real voice are listed in
-[docs/SINGING.md](docs/SINGING.md) §11.
+`localStorage.removeItem('gt.voice')` takes the page away again. The key does nothing else.
 
 ## How to use it
 
@@ -147,7 +154,9 @@ voice. The checks that need a real phone and a real voice are listed in
    under 60 % the game suggests an easier level or a slower speed. Turn on *Loop* to drill a
    bar range (or the weakest bars of your last run) with automatic speed steps.
 5. **Settings → Your data** – export a JSON backup of your training history, import one on
-   another device, or reset the coach.
+   another device, or reset the coach (guitar, singing, or both). A backup made by this
+   version needs this version to read it: an older copy of the app says "Unsupported training
+   data version" and changes nothing until it is updated.
 6. **Progress / Tuner / Metronome** – available any time from the sidebar.
 
 Plug the guitar in through an audio interface for the cleanest detection; a laptop microphone

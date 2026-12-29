@@ -3,6 +3,7 @@ import { simplestPosition } from '../../music/fretboard'
 import { midiToName } from '../../music/pitch'
 import { stringColor } from '../../music/strings'
 import { getSettings } from '../../app/settings'
+import type { JudgementFlash, JudgementKind } from './playerLabels'
 import type { GroupState, ScoreSummary } from './scoring'
 
 export interface HighwayState {
@@ -17,7 +18,8 @@ export interface HighwayState {
   detectedMidi: number | null
   detectedMatches: boolean
   hud: ScoreSummary
-  lastJudgement: { text: string; at: number } | null
+  /** The word for the note that was judged last, with what the note came to (its colour follows from that, see `judgementColor`). */
+  lastJudgement: JudgementFlash | null
   /** Seconds of song time visible to the right of the hit line. */
   visibleSeconds: number
   showNoteNames: boolean
@@ -43,6 +45,14 @@ export function pillLabel(note: Pick<ChartNote, 'fret' | 'midi' | 'tech'>, opts:
 /** Lane label such as "6 E" (thickest) … "1 E" (thinnest); string 0 is number `tuning.length`. */
 export function laneLabel(string: number, tuning: number[], capo = 0): string {
   return `${tuning.length - string} ${midiToName(tuning[string] + capo, false)}`
+}
+
+/**
+ * The colour of the word that flashes by the hit line: green for a perfect note, yellow for a good
+ * one, red for a miss. Chosen by what the note was, never by the word (which a label may reword).
+ */
+export function judgementColor(kind: JudgementKind): string {
+  return kind === 'perfect' ? '#86efac' : kind === 'good' ? '#fde68a' : '#fca5a5'
 }
 
 const onsetScratch: number[] = []
@@ -399,7 +409,7 @@ export class HighwayRenderer {
         ctx.globalAlpha = a
         ctx.textAlign = 'left'
         ctx.font = '800 22px ui-sans-serif, system-ui, sans-serif'
-        ctx.fillStyle = s.lastJudgement.text === 'Perfect!' ? '#86efac' : s.lastJudgement.text === 'Good' ? '#fde68a' : '#fca5a5'
+        ctx.fillStyle = judgementColor(s.lastJudgement.kind)
         ctx.fillText(s.lastJudgement.text, hitX + 24, top + 26 - age * 20)
         ctx.globalAlpha = 1
       }

@@ -175,6 +175,17 @@ export function checkTally(check: Pick<TestRecord, 'results' | 'instrument'>): s
   return `${passed}/${check.results.length} ${instrumentOf(check) === 'voice' ? 'done well' : 'passed'}`
 }
 
+/**
+ * The day of the last check, as its tile shows it. The guitar's is the whole date, as it always stood
+ * there. A singer's is the day and the month ("Dec 29"): in the tile's large type a date of ten
+ * characters is wider than the tile on a 320 px phone, and ran over its border to the edge of the
+ * screen. The list of checks under the tiles has the whole date.
+ */
+export function lastCheckDay(at: number, instrument: InstrumentId = 'guitar'): string {
+  const day = new Date(at)
+  return instrument === 'voice' ? day.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : day.toLocaleDateString()
+}
+
 /** What the page says around the list of checks: under its title, over the list, in an empty list, and on the tile of the last one. */
 export interface CheckListWords {
   subtitle: string

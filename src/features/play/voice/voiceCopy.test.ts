@@ -3,10 +3,17 @@
  * player itself says and decides for a sung chart (../playerLabels.ts, which has no test file of its
  * own: its words and its rules are held here).
  */
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { constantBeatGrid } from '../../../chart/timing'
 import { emptyChart, type ChartNote, type VoiceChart } from '../../../chart/types'
+import { COURSE } from '../../../lessons/course'
+import { VOICE_COURSE } from '../../../lessons/voiceCourse'
 import { midiToFreq } from '../../../music/pitch'
+import { FeedbackCard } from '../../lessons/PlayerSteps'
+import { NotCountedCard, PlayerOverlay } from '../NotCountedCard'
+import { Player } from '../Player'
 import {
   DEVICE_SETTLE_SEC,
   GUITAR_LABELS,
@@ -16,6 +23,7 @@ import {
   deviceChangeMakesPartial,
   guideStartsOn,
   guideTrackStep,
+  judgementFlash,
   ownSoundCounts,
   playerLabels,
   soundMaySwap,
@@ -412,6 +420,24 @@ describe('what the player says', () => {
     expect(g.judgement('miss')).toBe('Miss')
   })
 
+  it('names the moving picture for someone who cannot see it: the piece, and how many notes there are to play or to sing', () => {
+    expect(GUITAR_LABELS.lanesName('Smoke on the Water', 42)).toBe('Smoke on the Water: 42 notes to play, moving across the screen')
+    expect(GUITAR_LABELS.lanesName('One string', 1)).toBe('One string: 1 note to play, moving across the screen')
+    expect(VOICE_LABELS.lanesName('Hot Cross Buns', 17)).toBe('Hot Cross Buns: 17 notes to sing, moving across the screen')
+    expect(VOICE_LABELS.lanesName('Match a note', 1)).toBe('Match a note: 1 note to sing, moving across the screen')
+  })
+
+  it('hands the word for a judged note over with what the note was, so its colour never hangs on its wording', () => {
+    expect(judgementFlash(GUITAR_LABELS, 'perfect', 3.2)).toEqual({ kind: 'perfect', text: 'Perfect!', at: 3.2 })
+    expect(judgementFlash(GUITAR_LABELS, 'good', 1)).toEqual({ kind: 'good', text: 'Good', at: 1 })
+    expect(judgementFlash(GUITAR_LABELS, 'miss', 2)).toEqual({ kind: 'miss', text: 'Miss', at: 2 })
+    // A singer's words, however they are worded: the kind travels with them.
+    for (const kind of ['perfect', 'good'] as const) expect(judgementFlash(VOICE_LABELS, kind, 4)).toEqual({ kind, text: VOICE_LABELS.judgement(kind), at: 4 })
+    expect(judgementFlash({ judgement: () => 'Spot on!' }, 'perfect', 0)).toEqual({ kind: 'perfect', text: 'Spot on!', at: 0 })
+    // No word, nothing to flash: a sung note that did not count is shown on its bar.
+    expect(judgementFlash(VOICE_LABELS, 'miss', 4)).toBeNull()
+  })
+
   it('chooses the words from the chart alone', () => {
     expect(playerLabels(emptyChart())).toBe(GUITAR_LABELS)
     const voice: VoiceChart = { judge: { band: 80, minShare: 0.5 }, cues: [], low: 55, high: 62, tonic: 55, shift: -5, lineStarts: [] }
@@ -433,6 +459,7 @@ describe('what the player says', () => {
     l.playbackError('The element has no supported sources.'),
     l.readyLine(12, 1),
     l.testLine,
+    l.lanesName('Hot Cross Buns', 17),
   ]
   const flashed = (l: PlayerLabels): string[] => (['perfect', 'good', 'miss'] as const).map((k) => l.judgement(k) ?? '')
 
@@ -650,5 +677,99 @@ describe('the pitch detector for a run', () => {
     expect(high.maxFreq).toBeLessThanOrEqual(1200)
     expect(high.minFreq).toBeLessThan(midiToFreq(79 - 12))
     for (const d of [low, high]) expect(d.maxFreq).toBeGreaterThan(d.minFreq * 2)
+  })
+})
+
+/** The class names of the first element in `html` that carries this test id. */
+const classesOf = (html: string, testId: string): string[] => {
+  const tag = new RegExp(`<[a-z0-9]+ [^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? ''
+  return (/class="([^"]*)"/.exec(tag)?.[1] ?? '').split(' ')
+}
+/** The class names of the element that follows the one with this test id: its first child. */
+const childClassesOf = (html: string, testId: string): string[] => {
+  const from = html.indexOf(`data-testid="${testId}"`)
+  const rest = html.slice(html.indexOf('>', from) + 1)
+  return (/^<[a-z0-9]+ class="([^"]*)"/.exec(rest)?.[1] ?? '').split(' ')
+}
+
+/**
+ * The cards that lie over the player when a run is over. The box they lie in is the lane area, which
+ * on a phone held sideways is some 210 to 230 px high, and the lesson's result card is 302. Centred by
+ * the box (`items-center`), a card taller than it sticks out equally above and below, and what is above
+ * cannot be scrolled to: the first line of the result was cut in half with no way to reach it.
+ */
+describe('the cards over the player', () => {
+  const centredByItself = (html: string, testId: string) => {
+    const box = classesOf(html, testId)
+    for (const name of ['absolute', 'inset-0', 'flex', 'overflow-y-auto', 'bg-bg/85', 'p-4']) expect(box, `${testId}: ${name}`).toContain(name)
+    // Not centred by the box ...
+    expect(box.filter((name) => name === 'items-center' || name === 'justify-center'), testId).toEqual([])
+    // ... but by its own margins, which give way when the card is the taller of the two.
+    const card = childClassesOf(html, testId)
+    for (const name of ['m-auto', 'w-full', 'max-w-md']) expect(card, `${testId} card: ${name}`).toContain(name)
+  }
+
+  it('the overlay itself: the box scrolls and the card centres itself', () => {
+    const html = renderToStaticMarkup(createElement(PlayerOverlay, { testId: 'some-card' }, 'Words'))
+    centredByItself(html, 'some-card')
+    expect(html).toContain('Words')
+    expect(html).not.toContain('data-verdict')
+  })
+
+  it('a run that did not count: the same card for a guitarist and for a singer, top line within reach', () => {
+    for (const instrument of ['guitar', 'voice'] as const) {
+      for (const verdict of ['unscored', 'bleed', 'partial'] as const) {
+        const html = renderToStaticMarkup(createElement(NotCountedCard, { verdict, instrument, onRetry: () => {} }))
+        centredByItself(html, 'no-score')
+        expect(html, `${instrument} ${verdict}`).toContain(`data-verdict="${verdict}"`)
+        expect(html).toContain('data-testid="no-score-retry"')
+      }
+    }
+    expect(renderToStaticMarkup(createElement(NotCountedCard, { verdict: 'unscored', instrument: 'voice', onRetry: () => {} }))).toContain(NOT_COUNTED_VOICE.unscored.title)
+  })
+
+  it('the result of a lesson round, played or sung', () => {
+    const summary: ScoreSummary = { score: 800, streak: 8, maxStreak: 8, multiplier: 1, perfects: 8, goods: 0, misses: 0, total: 8, judged: 8, accuracy: 1 }
+    for (const lesson of [COURSE[0], VOICE_COURSE[2]]) {
+      const html = renderToStaticMarkup(
+        createElement(FeedbackCard, { lesson, feedback: { summary, fraction: 1, passed: true, round: 1, verdict: 'counted' }, note: 'A note under the result.', onAgain: () => {}, onContinue: () => {} }),
+      )
+      centredByItself(html, 'lesson-feedback')
+      for (const id of ['lesson-score', 'lesson-again', 'lesson-continue']) expect(html, `${lesson.id}: ${id}`).toContain(`data-testid="${id}"`)
+    }
+  })
+})
+
+/**
+ * What the player itself puts in the page for a screen reader. Before a run the page is rendered as it
+ * first appears; what happens when a run ends is proven in a browser.
+ */
+describe('the player for someone who cannot see the screen', () => {
+  const voice: VoiceChart = { judge: { band: 80, minShare: 0.5 }, cues: [], low: 55, high: 62, tonic: 55, shift: -5, lineStarts: [1] }
+  const sungNotes: ChartNote[] = [55, 57, 59].map((midi, id) => ({ id, time: 1 + id, duration: 1, midi, string: 0, fret: 0, velocity: 0.8, chordId: id }))
+  const page = (title: string, chart: ReturnType<typeof emptyChart>, notes: ChartNote[]) =>
+    renderToStaticMarkup(
+      createElement(Player, { title, chart, notes, audio: new Blob([]), mode: 'exercise', playedTempo: 60, targetTempo: 60, onExit: () => {}, onFinished: () => {}, resultsOverlay: createElement('p', null, 'the result') }),
+    )
+  const canvasOf = (html: string) => /<canvas [^>]*>/.exec(html)?.[0] ?? ''
+
+  it('gives the moving picture a role and a name: it was a canvas with nothing to say for itself', () => {
+    const sung = canvasOf(page('Hot Cross Buns', emptyChart({ duration: 5, notes: sungNotes, voice }), sungNotes))
+    expect(sung).toContain('role="img"')
+    expect(sung).toContain(`aria-label="${VOICE_LABELS.lanesName('Hot Cross Buns', 3)}"`)
+    const played = canvasOf(page('Em to G', emptyChart({ duration: 5 }), sungNotes.slice(0, 1)))
+    expect(played).toContain('role="img"')
+    expect(played).toContain(`aria-label="${GUITAR_LABELS.lanesName('Em to G', 1)}"`)
+    // Scripts and the browser checks find it by the id it has always had.
+    for (const tag of [sung, played]) expect(tag).toContain('data-testid="highway"')
+  })
+
+  it('has the place where the result will appear in the page from the start, as a region that is read out when it changes', () => {
+    for (const html of [page('Hot Cross Buns', emptyChart({ duration: 5, notes: sungNotes, voice }), sungNotes), page('Em to G', emptyChart({ duration: 5 }), [])]) {
+      // A live region only speaks of what is put into it after it exists: before the run it is there and empty.
+      expect(html).toContain('<div aria-live="polite" data-testid="player-result"></div>')
+      // The result is not in the page until the run is over.
+      expect(html).not.toContain('the result')
+    }
   })
 })

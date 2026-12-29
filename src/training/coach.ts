@@ -12,7 +12,7 @@
 import type { AppSettings } from '../app/settings'
 import { generateLevels } from '../chart/difficulty'
 import { db, type SongRecord } from '../db/db'
-import { MIN_RANGE_SPAN } from '../music/keys'
+import { MIN_RANGE_SPAN, defaultRange } from '../music/keys'
 import { applyPlacement, applyTestResults, isTestDue } from './assessment'
 import { exerciseParams, generateExercise } from './exercises'
 import { renderExerciseBacking } from './exercises/backing'
@@ -136,6 +136,24 @@ async function guitarSongSummaries(): Promise<SongSummary[]> {
   }))
 }
 
+/** The starting range of a lower voice, marked as a default so that nobody takes it for a measurement. */
+const STARTING_RANGE: VoiceRange = Object.freeze(defaultRange('lower', 0))
+
+/**
+ * The range a singer sings in: the one stored on the singing profile, else the starting range of a
+ * lower voice (docs/SINGING.md §1). The exercise builder falls back to the same eight notes, and so
+ * do the song page and the lesson screens. This is that answer for the Coach, wherever it used to hand
+ * a missing range on as missing: then every song fitted where it is written and every ladder went to
+ * its top, and the day was planned for a voice the exercises and songs were not built for.
+ *
+ * No screen leads to a singer without a stored range (the set-up does not end without one); a backup
+ * edited by hand does. Asking stores nothing: the profile stays without a range.
+ * The one rule that still asks for a stored range is the key the Coach lowers (`lowerKeyIfTooHigh`).
+ */
+export function rangeToSingIn(voice: Pick<VoiceProfile, 'range'> | undefined): VoiceRange {
+  return voice?.range ?? STARTING_RANGE
+}
+
 /**
  * The songs the Coach offers a singer: those that fit the range in some key and whose skills are under
  * way (`coachOffersSong`), in the order of the course. The library is wider and does not read this list.
@@ -147,10 +165,12 @@ async function guitarSongSummaries(): Promise<SongSummary[]> {
  */
 async function voiceSongSummaries(): Promise<SongSummary[]> {
   const [voice, states] = await Promise.all([loadVoiceProfile(), db.skillStates.toArray()])
+  // In the range the song page will sing them in: a song that does not fit there is not offered.
+  const singer: VoiceProfile = { ...voice, range: rangeToSingIn(voice) }
   const ratings = new Map(states.map((s) => [s.skillId, s.rating]))
   const out: SongSummary[] = []
   for (const song of VOCAL_SONGS) {
-    if (!coachOffersSong(song, voice, (id) => ratings.get(id) ?? 0)) continue
+    if (!coachOffersSong(song, singer, (id) => ratings.get(id) ?? 0)) continue
     const row = await vocalSongRecord(song.id)
     out.push({
       id: row.id,
@@ -334,7 +354,7 @@ async function planTodaySession(opts: TodayOptions): Promise<SessionRecord> {
     practiceDays,
     quick: voice ? false : opts.quick,
     effectiveRating,
-    ...(voice ? voicePlanOptions(profile.voice?.range, gentle) : {}),
+    ...(voice ? voicePlanOptions(rangeToSingIn(profile.voice), gentle) : {}),
   })
   const worded = voice ? withKeyReasons(planned, library, model.songItems) : planned
   const plan = gentle ? withGentleDayLine(worded) : worded
@@ -373,8 +393,9 @@ export type ExerciseRange = Pick<VoiceRange, 'low' | 'high' | 'easy'>
  * The params an exercise is built from. A sung exercise is placed in the singer's range as it is at
  * this moment, never as it was when the block was stored: a range made smaller in the middle of a day
  * is honoured by the very next exercise. The range goes last, so nothing stored can override it.
- * Without a range nothing is guessed here; the generator then uses its own starting range and says so
- * in the params it returns. A guitar exercise is built from its stored params alone, as ever.
+ * Without a range nothing is guessed here; the generator then uses its own starting range (the eight
+ * notes `rangeToSingIn` answers with) and says so in the params it returns. A guitar exercise is built
+ * from its stored params alone, as ever.
  */
 function paramsInRange<T extends Partial<ExerciseParams>>(skill: SkillDef, stored: T, range: ExerciseRange | undefined): T {
   if (!range || instrumentOfSkillId(skill.id) !== 'voice') return stored
@@ -727,7 +748,8 @@ const SONG_RUNS_LOOKED_AT = 8
  *
  * Both runs have to be in the key the song has now. A run from before the key was last lowered says
  * nothing about the new key, or one more high run right after a move would move the song again.
- * Without a stored range the song is sung as written and no key choice applies, so nothing is lowered.
+ * Without a stored range the song is sung in the starting range of a lower voice (`rangeToSingIn`), and
+ * a key is only ever chosen against a range the singer has: nothing is lowered.
  */
 async function lowerKeyIfTooHigh(song: SongRecord, run: Attempt, items: SongItemState[]): Promise<boolean> {
   if (!satHigh(run)) return false
@@ -1009,7 +1031,7 @@ async function courseFinished(instrument: InstrumentId): Promise<boolean> {
  */
 async function seedFirstVoiceSkill(profile: Profile, now: number): Promise<void> {
   const existing = await db.skillStates.get(VOICE_FIRST_SKILL_ID)
-  const seeded = seededFirstSkill(existing, profile.voice?.range, now)
+  const seeded = seededFirstSkill(existing, rangeToSingIn(profile.voice), now)
   if (!existing || seeded.rating !== existing.rating || seeded.step !== existing.step) await saveSkillState(seeded)
 }
 

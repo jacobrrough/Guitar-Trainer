@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ArrowLeft, Check } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router'
 import { voiceEnabled } from '../../app/features'
 import { useSettings } from '../../app/settings'
@@ -45,8 +45,14 @@ import {
 } from './lessonUtils'
 import { PlayStep, TryStep } from './PlayerSteps'
 
+/**
+ * The steps of the lesson, numbered, in the header. On a phone only the numbers show. In a singing
+ * lesson the short rules between them are left out there too: with four steps they made the stepper
+ * 176 px of a 320 px header and left the title 64 ("3. Matc…"). The guitar's header is as it was.
+ */
 function Stepper({ steps, current, lesson }: { steps: StepId[]; current: StepId; lesson: Lesson }) {
   const index = steps.indexOf(current)
+  const sung = instrumentOfLessonId(lesson.id) === 'voice'
   return (
     <ol className="flex items-center gap-2 text-xs" aria-label={`Lesson ${lesson.number} steps`}>
       {steps.map((s, i) => (
@@ -60,14 +66,50 @@ function Stepper({ steps, current, lesson }: { steps: StepId[]; current: StepId;
             {i < index ? <Check className="h-3 w-3" /> : i + 1}
           </span>
           <span className={cx('hidden sm:inline', i === index ? 'font-medium text-slate-100' : 'text-muted')}>{stepLabel(lesson, s)}</span>
-          {i < steps.length - 1 && <span className="h-px w-4 bg-line" />}
+          {i < steps.length - 1 && <span className={cx('h-px w-4 bg-line', sung && 'hidden sm:block')} />}
         </li>
       ))}
     </ol>
   )
 }
 
-function Frame({ lesson, steps, current, children }: { lesson: Lesson; steps: StepId[]; current: StepId; children: ReactNode }) {
+/**
+ * The page around every step of a lesson that is read (the cards, a tool, the finish): the header,
+ * and under it the one area that scrolls.
+ *
+ * The trap: that area stays on screen while what is in it changes, and it keeps its place. "Next" is
+ * at the foot of a card, so the reader has scrolled down when they tap it, and the next card opened
+ * scrolled to its end, its picture and heading out of view above. So the area goes back to its top
+ * whenever something else is shown in it: `view` names what that is (the step, or the welcome back),
+ * and `toTop` is what puts it there. A card inside a step calls the same function (see `LearnStep`),
+ * and so does each screen inside the easy notes step (see `EasyNotesStep`).
+ *
+ * The title of a singing lesson may take two lines where one is not enough ("9. Sliding higher,
+ * staying easy"): the lesson's name is shown nowhere else on the page. A guitar lesson's is cut short
+ * with its dots, as it always was.
+ */
+function Frame({
+  lesson,
+  steps,
+  current,
+  view = current,
+  scroller,
+  toTop,
+  children,
+}: {
+  lesson: Lesson
+  steps: StepId[]
+  current: StepId
+  view?: string
+  /** Handed the scrolling area. */
+  scroller: RefObject<HTMLElement | null>
+  /** Puts that area back to its top. */
+  toTop: () => void
+  children: ReactNode
+}) {
+  // Before the browser paints, so the new step is never seen half way down.
+  useLayoutEffect(() => toTop(), [view, toTop])
+  const sung = instrumentOfLessonId(lesson.id) === 'voice'
   return (
     <div className="flex h-dvh flex-col bg-bg">
       <header className="flex items-center gap-3 border-b border-line bg-panel px-3 pb-2" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 0.5rem)' }}>
@@ -75,22 +117,24 @@ function Frame({ lesson, steps, current, children }: { lesson: Lesson; steps: St
           <ArrowLeft className="h-4 w-4" /> <span className="hidden sm:inline">Lessons</span>
         </Link>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold">
+          <div className={cx(sung ? 'line-clamp-2 leading-tight' : 'truncate', 'text-sm font-semibold')} data-testid="lesson-title">
             {lesson.number}. {lesson.title}
           </div>
         </div>
         <Stepper steps={steps} current={current} lesson={lesson} />
       </header>
-      <main className="min-h-0 flex-1 overflow-y-auto">
+      <main ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-xl p-4">{children}</div>
       </main>
     </div>
   )
 }
 
-function LearnStep({ lesson, onDone }: { lesson: Lesson; onDone: () => void }) {
+/** The cards of a lesson, one at a time. `onCard` is called whenever a card is shown, the first one too: the page then starts it at its top (see `Frame`). */
+function LearnStep({ lesson, onDone, onCard }: { lesson: Lesson; onDone: () => void; onCard: () => void }) {
   const settings = useSettings()
   const [i, setI] = useState(0)
+  useLayoutEffect(() => onCard(), [i, onCard])
   const card = lesson.learn[i]
   const last = i === lesson.learn.length - 1
   // Left and right in the text follow the way this learner holds the guitar, like the pictures do.
@@ -171,9 +215,15 @@ function TuneStep({ onDone }: { onDone: () => void }) {
  *
  * The view is decided once, when the step opens, and then moves only on the singer's taps (the trap is
  * told at `rangeStepOpens`). `easyNotes` is read live, so "A bit lower" and "A bit higher" show at once.
+ *
+ * `onScreen` is called whenever another screen is shown inside the step: the notes, the finder, and
+ * each screen of the finder itself. The page then starts it at its top (see `Frame`): "Find them again"
+ * is at the foot of the notes, and on a phone held sideways the finder opened with its heading 111 px
+ * above the view.
  */
-function EasyNotesStep({ easyNotes, onDone }: { easyNotes: VoiceRange | undefined; onDone: () => void }) {
+function EasyNotesStep({ easyNotes, onDone, onScreen }: { easyNotes: VoiceRange | undefined; onDone: () => void; onScreen: () => void }) {
   const [view, setView] = useState(() => rangeStepOpens(easyNotes !== undefined))
+  useLayoutEffect(() => onScreen(), [view, onScreen])
   if (view === 'notes' && easyNotes) {
     return (
       <Card className="py-6">
@@ -197,7 +247,7 @@ function EasyNotesStep({ easyNotes, onDone }: { easyNotes: VoiceRange | undefine
   // without any has no way round it: the practice rounds and the songs after this lesson would have
   // nothing of the singer's own to be placed in, and the closing line ("the app knows which notes are
   // easy for you") would not be true. Picking a starting point is always on offer in the finder itself.
-  return <RangeFinder onDone={onDone} onSkip={offersNotNow(view) ? () => setView(rangeStepAfter(view, 'not-now')) : undefined} />
+  return <RangeFinder onDone={onDone} onSkip={offersNotNow(view) ? () => setView(rangeStepAfter(view, 'not-now')) : undefined} onScreen={onScreen} />
 }
 
 /**
@@ -205,15 +255,56 @@ function EasyNotesStep({ easyNotes, onDone }: { easyNotes: VoiceRange | undefine
  * note". Each brings its own heading and card. Nothing in a tool is scored, so leaving it either way
  * moves the lesson on, as with the tuner.
  */
-function ToolStep({ tool, easyNotes, onDone }: { tool: 'range' | 'match'; easyNotes: VoiceRange | undefined; onDone: () => void }) {
+function ToolStep({
+  tool,
+  easyNotes,
+  onDone,
+  onSkip,
+  onScreen,
+}: {
+  tool: 'range' | 'match'
+  easyNotes: VoiceRange | undefined
+  onDone: () => void
+  /** "Skip this for now" in "Meet the note": the lesson moves on, and its closing line must know (`doneText`). */
+  onSkip: () => void
+  /** Another screen is shown inside the tool: the page starts it at its top. */
+  onScreen: () => void
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  // "Meet the note" does not call out when it shows another of its screens, as the easy notes step
+  // does. It writes which one it shows on its own element: `data-phase` (its first screen, the app's
+  // note, the singer's turn, the end) and `data-note`, which the browser walk reads as well. Watching
+  // those two is how the page hears of it. The trap it is for: "Start" is at the foot of the first
+  // screen, and on a phone held sideways the first note opened with its ladder, the one thing to
+  // watch, 207 px above the view.
+  useLayoutEffect(() => {
+    const tools = box.current
+    if (tool !== 'match' || !tools) return
+    const screens = new MutationObserver(onScreen)
+    screens.observe(tools, { subtree: true, attributes: true, attributeFilter: ['data-phase', 'data-note'] })
+    return () => screens.disconnect()
+  }, [tool, onScreen])
   return (
-    <div data-testid="lesson-tool" data-tool={tool}>
-      {tool === 'range' ? <EasyNotesStep easyNotes={easyNotes} onDone={onDone} /> : <NoteMatch onDone={onDone} onSkip={onDone} />}
+    <div ref={box} data-testid="lesson-tool" data-tool={tool}>
+      {tool === 'range' ? <EasyNotesStep easyNotes={easyNotes} onDone={onDone} onScreen={onScreen} /> : <NoteMatch onDone={onDone} onSkip={onSkip} />}
     </div>
   )
 }
 
-function DoneStep({ lesson, played, range, marksStored }: { lesson: Lesson; played: boolean; range: RangeEdges; marksStored: () => Promise<void> }) {
+function DoneStep({
+  lesson,
+  played,
+  toolSkipped,
+  range,
+  marksStored,
+}: {
+  lesson: Lesson
+  played: boolean
+  /** The tool of this lesson was passed by with "Skip this for now". */
+  toolSkipped: boolean
+  range: RangeEdges
+  marksStored: () => Promise<void>
+}) {
   const navigate = useNavigate()
   const next = nextLessonAfter(lesson.id)
   const [saved, setSaved] = useState<{ courseComplete: boolean } | null>(null)
@@ -240,7 +331,9 @@ function DoneStep({ lesson, played, range, marksStored }: { lesson: Lesson; play
         <Check className="h-8 w-8" />
       </div>
       <h2 className="text-2xl font-bold">{saved?.courseComplete ? 'First steps complete' : `Lesson ${lesson.number} done`}</h2>
-      <p className="mx-auto mt-2 max-w-md text-slate-200">{doneText(lesson, { playDone: played })}</p>
+      <p className="mx-auto mt-2 max-w-md text-slate-200" data-testid="lesson-done-text">
+        {doneText(lesson, { playDone: played }, { toolSkipped })}
+      </p>
       {songs.length > 0 && (
         <Card className="mx-auto mt-5 max-w-md text-left">
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">New songs for you</div>
@@ -315,6 +408,15 @@ function LessonFlow({ lessonId }: { lessonId: string | undefined }) {
   const [ready, setReady] = useState(false)
   // The marks of this lesson that are on their way to being stored; the finish waits for them.
   const [marks] = useState(markQueue)
+  // Whether the tool of this lesson was passed by with "Skip this for now". Kept for as long as the
+  // lesson is on screen and no longer: the finish follows the tool at once, and a finished lesson opens
+  // at its cards again.
+  const [toolSkipped, setToolSkipped] = useState(false)
+  // The scrolling area of the page (see `Frame`), and the way for a card to start at its top.
+  const scroller = useRef<HTMLElement>(null)
+  const toTop = useCallback(() => {
+    if (scroller.current) scroller.current.scrollTop = 0
+  }, [])
   const progress = useLiveQuery(async () => (lessonId ? ((await db.lessons.get(lessonId)) ?? null) : null), [lessonId], undefined)
 
   useEffect(() => {
@@ -373,13 +475,19 @@ function LessonFlow({ lessonId }: { lessonId: string | undefined }) {
     marks.add(patchLessonProgress(lesson.id, { drillDone: true }).catch(() => {}))
     setStep(after(from))
   }
+  // A tool left by its skip moves the lesson on exactly as one that was used: nothing in a tool is
+  // scored. Only the closing line differs.
+  const toolLeft = (skipped: boolean) => () => {
+    setToolSkipped(skipped)
+    middleDone('tool')()
+  }
   const tool = lessonTool(lesson)
   // A singer always has notes to sing in: their own, or the lower starting notes until those are found.
   const range = profile?.voice?.range ?? DEFAULT_RANGES.lower
 
   if (offer) {
     return (
-      <Frame lesson={lesson} steps={steps} current={offer.step}>
+      <Frame lesson={lesson} steps={steps} current={offer.step} view="resume" scroller={scroller} toTop={toTop}>
         <ResumeStep offer={offer} onContinue={go(offer.step)} onCards={go('learn')} />
       </Frame>
     )
@@ -392,11 +500,13 @@ function LessonFlow({ lessonId }: { lessonId: string | undefined }) {
     return <PlayStep key={lesson.id} lesson={lesson} play={lesson.play} onExit={() => navigate('/lessons')} onContinue={go(after('play'))} onMark={marks.add} />
   }
   return (
-    <Frame lesson={lesson} steps={steps} current={step}>
-      {step === 'learn' && <LearnStep key={lesson.id} lesson={lesson} onDone={markLearnt} />}
+    <Frame lesson={lesson} steps={steps} current={step} scroller={scroller} toTop={toTop}>
+      {step === 'learn' && <LearnStep key={lesson.id} lesson={lesson} onDone={markLearnt} onCard={toTop} />}
       {step === 'tune' && <TuneStep onDone={middleDone('tune')} />}
-      {step === 'tool' && (tool === 'range' || tool === 'match') && <ToolStep tool={tool} easyNotes={profile?.voice?.range} onDone={middleDone('tool')} />}
-      {step === 'done' && <DoneStep lesson={lesson} played={!!progress.playDone} range={range} marksStored={marks.settled} />}
+      {step === 'tool' && (tool === 'range' || tool === 'match') && (
+        <ToolStep tool={tool} easyNotes={profile?.voice?.range} onDone={toolLeft(false)} onSkip={toolLeft(true)} onScreen={toTop} />
+      )}
+      {step === 'done' && <DoneStep lesson={lesson} played={!!progress.playDone} toolSkipped={toolSkipped} range={range} marksStored={marks.settled} />}
     </Frame>
   )
 }

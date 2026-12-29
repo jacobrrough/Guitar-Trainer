@@ -1058,12 +1058,10 @@ export function planSession(input: PlannerInput): SessionPlan {
     focus = pinned
     focusNote = 'You pinned it'
   } else {
-    focus =
-      ranked.find((s) => mainExercise(s) && !repeated(s.id)) ??
-      finishedInTurn.find((s) => mainExercise(s) && !repeated(s.id)) ??
-      ranked.find(mainExercise) ??
-      ranked.find(notWarmup) ??
-      ranked[0]
+    const inLine = ranked.filter(mainExercise)
+    // Everything in line was the main exercise on the last days: a finished skill takes this one (`finishedInTurn`).
+    const turn = inLine.length > 0 ? finishedInTurn.find((s) => mainExercise(s) && !repeated(s.id)) : undefined
+    focus = inLine.find((s) => !repeated(s.id)) ?? turn ?? inLine[0] ?? ranked.find(notWarmup) ?? ranked[0]
     focusNote =
       ranked[0] && focus && ranked[0].id !== focus.id ? 'Next in line, so your practice stays varied' : focus && waitedFor.has(focus.id) ? 'The next exercises build on it' : copy.bestFit
   }

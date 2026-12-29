@@ -14,6 +14,7 @@
 import type { Beat, Chart, ChartNote, VoiceChart, VoiceCue } from '../../../chart/types'
 import { clamp } from '../../../music/pitch'
 import { stringColor } from '../../../music/strings'
+import type { JudgementFlash } from '../playerLabels'
 import type { GroupStatus, ScoreSummary } from '../scoring'
 import { VOICE } from './judge'
 import type { NoteProgress } from './voiceTracker'
@@ -32,6 +33,9 @@ const LIGHT = 'rgba(248,250,252,0.92)'
 const MUTED = 'rgba(203,213,225,0.8)'
 const BAR_FILL = 'rgba(226,232,240,0.26)'
 const BAR_STROKE = 'rgba(226,232,240,0.75)'
+/** A note that was perfect, and one that was good: the outline of its bar and the word that flashes for it. The highway's colours. */
+const PERFECT = '#86efac'
+const GOOD = '#fde68a'
 const FONT = 'ui-sans-serif, system-ui, sans-serif'
 
 /** Room right of the last visible moment, as on the highway. */
@@ -252,6 +256,43 @@ export function barLabel(lyric: string | undefined): { text: string; carried: bo
   return { text: lyric ?? '', carried: lyric === '' }
 }
 
+/** The gap kept after a word before the next one in its row, as a share of the letter height: 4 px under 12 px letters. */
+export const LABEL_GAP = 1 / 3
+
+/** Where a word is written: its left end, its row (the y of its baseline), and the word; '' = nothing is written there. */
+export interface LabelSpot {
+  x: number
+  y: number
+  text: string
+}
+
+/**
+ * The room each word has, in pixels from its left end: up to the next word written in its row, less a
+ * gap (`LABEL_GAP` of the letter height). Infinity when no word follows in the row. `spots` in order
+ * of x; the result is in the same order.
+ *
+ * The words were written with no regard for the next one, and on a narrow phone a quick note is
+ * narrower than its word: five beats share 244 px at 320, an eighth note is 24 px and "One" about the
+ * same, so "One a pen-ny" read "Onea pen-ny". The renderer hands the room to the canvas as the most
+ * the word may take, and a word that would reach the next one is drawn narrower instead.
+ *
+ * - A syllable that ends in a hyphen gets the whole distance: it and the next are one word.
+ * - Rows closer than the letters are tall are one row (neighbouring pitches on a low screen); a word
+ *   in another row is passed over, and the next in the same row is the one that counts.
+ * - A spot with nothing written (a syllable carried on, a note still hidden) takes no room.
+ */
+export function labelRooms(spots: readonly LabelSpot[], labelSize: number): number[] {
+  return spots.map((spot, i) => {
+    if (!spot.text) return Number.POSITIVE_INFINITY
+    for (let j = i + 1; j < spots.length; j++) {
+      const next = spots[j]
+      if (!next.text || Math.abs(next.y - spot.y) >= labelSize) continue
+      return Math.max(0, next.x - spot.x - (spot.text.endsWith('-') ? 0 : LABEL_GAP * labelSize))
+    }
+    return Number.POSITIVE_INFINITY
+  })
+}
+
 /**
  * The arrow at a note that did not count: where the note is from where it was sung. Sung under, the
  * arrow points up. A note that was not heard, or was around the note without staying on it, gets none:
@@ -398,7 +439,8 @@ export interface VoiceLanesState {
   /** That pitch has just counted for a note. */
   detectedMatches: boolean
   hud: ScoreSummary
-  lastJudgement: { text: string; at: number } | null
+  /** The word for the note that was judged last, with what the note came to: the colour, and whether it is shown at all, follow from that. */
+  lastJudgement: JudgementFlash | null
   /** Seconds of song time right of the line (see `lanesVisibleSeconds`). */
   visibleSeconds: number
   paused: boolean
@@ -603,9 +645,26 @@ export class VoiceLanesRenderer {
     ctx.textBaseline = 'alphabetic'
     ctx.textAlign = 'left'
 
+    // A word under its bar, taking no more than the room it has before the next one (see `labelRooms`).
+    const spotOf = (item: { time: number; duration: number; midi: number }, text: string): LabelSpot => {
+      const box = barBox(item, s.songTime, l)
+      return { x: box.x + 1, y: box.y + box.h + labelSize, text }
+    }
+    const write = (spot: LabelSpot, room: number, color: string) => {
+      if (!spot.text) return
+      ctx.font = `600 ${labelSize}px ${FONT}`
+      ctx.fillStyle = color
+      if (Number.isFinite(room)) ctx.fillText(spot.text, spot.x, spot.y, room)
+      else ctx.fillText(spot.text, spot.x, spot.y)
+    }
+    const calledOnScreen = cues.filter(onScreen)
+    const calledSpots = calledOnScreen.map((c) => spotOf(c, voice.hideAnswers ? '' : barLabel(c.lyric).text))
+    const calledRooms = labelRooms(calledSpots, labelSize)
+    const shownSpots = shown.map(({ note, visible }) => spotOf(note, visible ? barLabel(note.lyric).text : ''))
+    const shownRooms = labelRooms(shownSpots, labelSize)
+
     // The app's own notes: hollow bars, to listen to.
-    for (const c of cues) {
-      if (!onScreen(c)) continue
+    for (const [i, c] of calledOnScreen.entries()) {
       const box = barBox(c, s.songTime, l)
       const w = Math.max(3, box.w - 2)
       ctx.strokeStyle = 'rgba(226,232,240,0.6)'
@@ -620,16 +679,11 @@ export class VoiceLanesRenderer {
       }
       roundRect(ctx, box.x, box.y, w, box.h, box.h / 2)
       ctx.stroke()
-      const label = barLabel(c.lyric)
-      if (label.text) {
-        ctx.font = `600 ${labelSize}px ${FONT}`
-        ctx.fillStyle = MUTED
-        ctx.fillText(label.text, box.x + 1, box.y + box.h + labelSize)
-      }
+      write(calledSpots[i], calledRooms[i], MUTED)
     }
 
     // The notes to sing: solid bars; the sung part filled; the outline says how each went.
-    for (const { note, progress, visible } of shown) {
+    for (const [i, { note, progress, visible }] of shown.entries()) {
       const status = progress?.status ?? 'pending'
       const box = barBox(note, s.songTime, l)
       const w = Math.max(3, box.w - 2)
@@ -675,19 +729,14 @@ export class VoiceLanesRenderer {
       }
       roundRect(ctx, box.x, box.y, w, box.h, box.h / 2)
       if (status === 'hit') {
-        ctx.strokeStyle = progress?.judgement === 'perfect' ? '#86efac' : '#fde68a'
+        ctx.strokeStyle = progress?.judgement === 'perfect' ? PERFECT : GOOD
         ctx.lineWidth = 2.5
       } else {
         ctx.strokeStyle = due ? '#f8fafc' : BAR_STROKE
         ctx.lineWidth = due ? 2 : 1.5
       }
       ctx.stroke()
-      const label = barLabel(note.lyric)
-      if (label.text) {
-        ctx.font = `600 ${labelSize}px ${FONT}`
-        ctx.fillStyle = LIGHT
-        ctx.fillText(label.text, box.x + 1, box.y + box.h + labelSize)
-      }
+      write(shownSpots[i], shownRooms[i], LIGHT)
       ctx.globalAlpha = 1
       const arrow = missArrow(progress)
       if (arrow) {
@@ -781,13 +830,14 @@ export class VoiceLanesRenderer {
     ctx.font = `800 ${narrow || short ? 18 : 22}px ${FONT}`
     ctx.fillText(notesReadout(s.hud), 12, short ? 30 : 36)
 
-    // A word when a note has just counted. Nothing is flashed for one that did not: its bar says it.
-    if (s.lastJudgement && s.lastJudgement.text !== 'Miss') {
+    // A word when a note has just counted, in the colour of its bar's outline. Nothing is flashed for
+    // one that did not: its bar says it. Both go by what the note came to, not by how the word is spelt.
+    if (s.lastJudgement && s.lastJudgement.kind !== 'miss') {
       const age = s.songTime - s.lastJudgement.at
       if (age >= 0 && age < 0.6) {
         ctx.globalAlpha = 1 - age / 0.6
         ctx.font = `800 ${short ? 16 : 20}px ${FONT}`
-        ctx.fillStyle = s.lastJudgement.text === 'Perfect!' ? '#86efac' : '#fde68a'
+        ctx.fillStyle = s.lastJudgement.kind === 'perfect' ? PERFECT : GOOD
         ctx.fillText(s.lastJudgement.text, l.lineX + 12, l.bottom + (short ? 24 : 30) - age * 8)
         ctx.globalAlpha = 1
       }

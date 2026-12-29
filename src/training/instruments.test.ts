@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { VOICE_RELEASED, voiceEnabled } from '../app/features'
+import { VOICE_RELEASED, voiceEnabled, voicePreviewKey } from '../app/features'
 import { COURSE } from '../lessons/course'
 import { VOICE_COURSE } from '../lessons/voiceCourse'
 import {
@@ -138,52 +138,71 @@ describe('skills and lessons per instrument', () => {
   })
 })
 
-describe('the voice side stays hidden until it is released', () => {
-  it('is not released yet', () => {
-    expect(VOICE_RELEASED).toBe(false)
+describe('the voice side is released', () => {
+  it('is released', () => {
+    expect(VOICE_RELEASED).toBe(true)
   })
 
-  it('is off on a device that has stored nothing, or has no storage at all', () => {
-    expect(voiceEnabled()).toBe(VOICE_RELEASED)
+  it('is on for a device that has stored nothing, or has no storage at all', () => {
+    expect(voiceEnabled()).toBe(true)
     stubStorage()
-    expect(voiceEnabled()).toBe(VOICE_RELEASED)
+    expect(voiceEnabled()).toBe(true)
     vi.stubGlobal('localStorage', {
       getItem: () => {
         throw new Error('storage is blocked')
       },
     })
-    expect(voiceEnabled()).toBe(VOICE_RELEASED)
+    expect(voiceEnabled()).toBe(true)
   })
 
-  it('is on for a device that carries the preview key, and only for the value 1', () => {
-    stubStorage({ 'gt.voice': '1' })
-    expect(voiceEnabled()).toBe(true)
-    for (const value of ['0', 'true', '']) {
+  it('no longer asks for the preview key: whatever is stored under it, the voice side is on', () => {
+    for (const value of ['1', '0', 'true', '']) {
       stubStorage({ 'gt.voice': value })
-      expect(voiceEnabled(), JSON.stringify(value)).toBe(VOICE_RELEASED)
+      expect(voiceEnabled(), JSON.stringify(value)).toBe(true)
     }
   })
 
-  it('shows guitar while the voice side is off, whatever the setting says', () => {
-    expect(VOICE_RELEASED).toBe(false)
+  it('follows the setting without the preview key', () => {
     stubStorage()
-    expect(activeInstrument({ instrument: 'voice' })).toBe('guitar')
+    expect(activeInstrument({ instrument: 'voice' })).toBe('voice')
     expect(activeInstrument({ instrument: 'guitar' })).toBe('guitar')
   })
 
-  it('follows the setting once the voice side is on', () => {
+  it('follows the setting with the preview key just the same', () => {
     stubStorage({ 'gt.voice': '1' })
     expect(activeInstrument({ instrument: 'voice' })).toBe('voice')
     expect(activeInstrument({ instrument: 'guitar' })).toBe('guitar')
   })
 
-  it('shows guitar for a stored setting that names neither side, even with the voice side on', async () => {
+  it('shows guitar for a stored setting that names neither side', async () => {
     // Settings are read back from storage as they were written, by any version of the app or by hand.
-    stubStorage({ 'gt.voice': '1', [SETTINGS_KEY]: JSON.stringify({ instrument: null, voiceHeadphones: 'yes' }) })
+    stubStorage({ [SETTINGS_KEY]: JSON.stringify({ instrument: null, voiceHeadphones: 'yes' }) })
     vi.resetModules()
     const { getSettings } = await import('../app/settings')
     expect(activeInstrument(getSettings())).toBe('guitar')
     for (const instrument of [undefined, null, '', 'Voice', 'singing']) expect(activeInstrument({ instrument: instrument as never }), String(instrument)).toBe('guitar')
+  })
+
+  /**
+   * What the stored key still does: it shows the hidden check page (/voice-check), and nothing else.
+   * The release does not answer for it, so the page stays out of everybody else's way.
+   */
+  it('the preview key is still read for the hidden check page, and only the value 1 counts', () => {
+    expect(voicePreviewKey()).toBe(false)
+    stubStorage()
+    expect(voicePreviewKey()).toBe(false)
+    stubStorage({ 'gt.voice': '1' })
+    expect(voicePreviewKey()).toBe(true)
+    for (const value of ['0', 'true', '']) {
+      stubStorage({ 'gt.voice': value })
+      expect(voicePreviewKey(), JSON.stringify(value)).toBe(false)
+    }
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('storage is blocked')
+      },
+    })
+    expect(voicePreviewKey()).toBe(false)
   })
 })
 

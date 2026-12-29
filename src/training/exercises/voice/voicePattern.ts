@@ -20,14 +20,23 @@ interface Pattern {
   instructions: string
 }
 
+/** The names a tempo skill's drill (`DRILLS`) or a step of a ladder (voiceSkills.ts) can ask a pattern by. */
+type PatternName = 'steps' | 'five' | 'thirds' | 'triad' | 'run' | 'line' | 'leap'
+
 /**
  * The patterns, by name. Each ends on a longer home note, so a turn closes instead of stopping, and
  * each starts on its home note, which is the note the app gives from tier 2 on.
+ *
+ * A name that is not one of them throws, as an unknown generator does (the registry in ../index.ts).
+ * 'steps' was once what the switch fell through to, and with it every misspelt or new name: such an
+ * exercise sang 1-2-3-2-1 under another skill's name and was rated as that skill.
  */
 function patternOf(content: Record<string, unknown>, room: number): Pattern {
   const number = (value: unknown, fallback: number, lo: number, hi: number) =>
     Math.max(lo, Math.min(hi, typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : fallback))
-  switch (content.pattern) {
+  switch (content.pattern as PatternName) {
+    case 'steps':
+      return { forms: [line([0, 2, 4, 2], 1, 0, 2)], instructions: 'Listen, then sing the notes back: three steps up and down again.' }
     case 'five':
       return { forms: [line(UP_AND_BACK, 0.5, 0, 2)], instructions: 'Listen, then sing five notes up and back down on one breath.' }
     case 'thirds':
@@ -56,12 +65,12 @@ function patternOf(content: Record<string, unknown>, room: number): Pattern {
       return { forms: [[[0, 1], [top, 1], [0, 2]]], instructions: 'You hear the first note. Then jump up to the top note and land back on note 1.' }
     }
     default:
-      return { forms: [line([0, 2, 4, 2], 1, 0, 2)], instructions: 'Listen, then sing the notes back: three steps up and down again.' }
+      throw new Error(`Unknown voice pattern: ${String(content.pattern)}`)
   }
 }
 
 /** What each tempo skill practises: its pattern, the note value it is rated for, and how closely it is judged. */
-const DRILLS: Record<string, { pattern: string; noteValue: NoteValue; band: VoiceJudge['band'] }> = {
+const DRILLS: Record<string, { pattern: PatternName; noteValue: NoteValue; band: VoiceJudge['band'] }> = {
   'voice.pitch.steps': { pattern: 'steps', noteValue: 'quarter', band: 80 },
   'voice.pitch.five-note': { pattern: 'five', noteValue: 'eighth', band: 65 },
   'voice.interval.thirds': { pattern: 'thirds', noteValue: 'eighth', band: 65 },
@@ -82,7 +91,9 @@ export const voicePatternGenerator: ExerciseGenerator = {
   name: 'Pattern',
   defaults(skill: SkillDef, tempo: number): ExerciseParams {
     if (skill.steps && skill.steps.length > 0) return { tempo, bars: 8, step: 0 }
-    return { tempo, bars: 8, ...(DRILLS[skill.id] ?? DRILLS['voice.pitch.steps']) }
+    // No stand-in: a tempo skill without a drill of its own would sing another skill's and be rated as itself.
+    if (!Object.hasOwn(DRILLS, skill.id)) throw new Error(`No voice pattern drill for the skill ${skill.id}`)
+    return { tempo, bars: 8, ...DRILLS[skill.id] }
   },
   generate(skill: SkillDef, params: ExerciseParams): GeneratedExercise {
     const setup = voiceSetup(skill, params)

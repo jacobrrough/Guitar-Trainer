@@ -13,6 +13,7 @@ import { vocalSong } from '../../songs/vocal'
 import { startFirstSteps } from '../../training/coach'
 import type { FirstStepsSetup } from '../../training/coach'
 import type { InstrumentId, VoiceRange } from '../../training/types'
+import { useProfile } from '../../training/useTraining'
 import { loadVoiceProfile, saveVoiceRange } from '../../training/voiceProfile'
 import { CalibrationDialog } from '../settings/CalibrationDialog'
 import { GuidedTuner } from '../tuner/GuidedTuner'
@@ -21,10 +22,12 @@ import { rangeText } from '../voice/rangeFinder'
 import { WIZARD_FRAME_STYLE } from './wizardLayout'
 import {
   BACK_TO_GUITAR,
+  TO_SINGING,
   VOICE_SETUP_COPY,
   canContinue,
   initialWizardState,
   offersBackToGuitar,
+  offersSinging,
   offersSkipSetup,
   setUpNotice,
   skipSetup,
@@ -32,6 +35,7 @@ import {
   summarise,
   takeSetUpNotice,
   toSetup,
+  toSingingWords,
   toVoiceSetup,
   voiceSettings,
   wizardInstrument,
@@ -226,6 +230,25 @@ function VoicePhone({ headphones, onHeadphones, onContinue }: { headphones: bool
 }
 
 /**
+ * The guitar set-up's one line about singing (`offersSinging`). A part of its own, drawn only while the
+ * singing side is on, so that only then is the singing profile read for its wording. It is read and
+ * never written: looking at the guitar set-up leaves nothing of a singer behind.
+ *
+ * Set close under the three answers, and reaching into the gap above "Continue" (the margin below it
+ * is taken back): on the smallest phone (320 by 568) this screen has 30 px to spare, and the line takes
+ * exactly that. Set like its twin on the singing side, it pushed "Continue" down by 30 px there and
+ * made the first screen scroll. It is still 40 px high to tap.
+ */
+function ToSinging({ disabled, onGo }: { disabled: boolean; onGo: () => void }) {
+  const singer = useProfile('voice')
+  return (
+    <button type="button" data-testid="start-to-singing" className={cx(linkClass, '-mb-4 mt-1.5 py-2')} disabled={disabled} onClick={onGo}>
+      {toSingingWords(singer)}
+    </button>
+  )
+}
+
+/**
  * The set-up. `/start` is the guitar's, as it always was. `/start?instrument=voice` is a singer's,
  * once the singing side is switched on: other questions, other steps, and it saves to the singing
  * profile only. Each is its own walk from the first screen, so an address changed under an open
@@ -333,6 +356,15 @@ function Wizard({ instrument }: { instrument: InstrumentId }) {
     navigate('/', { replace: true })
   }
 
+  /**
+   * The guitar set-up's way to singing: the switch, then the first page, where the shell sends a singer
+   * who is not set up to the singing set-up and shows one who is their day. Nothing of the guitar is written.
+   */
+  const toSinging = () => {
+    updateSettings(TO_SINGING)
+    navigate('/', { replace: true })
+  }
+
   let body: ReactNode
   let showNext = true
   switch (state.step) {
@@ -373,6 +405,7 @@ function Wizard({ instrument }: { instrument: InstrumentId }) {
             <Choice id="start-experience-some" title="A little" hint="I know a few things" selected={state.experience === 'some'} onClick={() => dispatch({ type: 'setExperience', value: 'some' })} />
             <Choice id="start-experience-played" title="Yes, I can play" hint="Check my level instead" selected={state.experience === 'played'} onClick={() => dispatch({ type: 'setExperience', value: 'played' })} />
           </div>
+          {offersSinging(state, voiceEnabled()) && <ToSinging disabled={busy} onGo={toSinging} />}
         </>
       )
       break

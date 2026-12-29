@@ -1,5 +1,5 @@
 import { ClipboardCheck } from 'lucide-react'
-import { useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { voiceEnabled } from '../../app/features'
 import { useSettings } from '../../app/settings'
@@ -290,6 +290,13 @@ function TestFlowInner({ type, instrument }: { type: TestType; instrument: Instr
   }, [navigate, words])
 
   const task = state.current
+  // Each page of a check starts at its top. They follow one another in the same scrolling page, which
+  // keeps its place: the button that moves on is at the foot of one page, so the next one opened
+  // scrolled down, its heading out of view on a phone held sideways.
+  const taskId = task?.id
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+  }, [state.phase, taskId])
   const playerRef = useRef<PlayerHandle>(null)
   const [notCounted, setNotCounted] = useState<Exclude<RunVerdict, 'counted'> | null>(null)
   const tuning = useMemo(() => getTuning(settings.defaultTuningId).strings, [settings.defaultTuningId])
@@ -430,7 +437,9 @@ function TestFlowInner({ type, instrument }: { type: TestType; instrument: Instr
       />
     )
     return (
-      <div className="fixed inset-0 z-40 bg-bg" data-testid="test-flow">
+      // Over everything of the shell, the phone's tab bar included (z-40, and later in the page): under
+      // it, the bar lay on the Player's own play button, and a tap there left the check for Today.
+      <div className="fixed inset-0 z-50 bg-bg" data-testid="test-flow">
         {'sungSong' in media ? (
           <SungSongTask key={task.id} task={media} waiting={words.gettingSongReady} onLeftOut={() => dispatch({ type: 'skipTask', taskId: task.id })}>
             {play}

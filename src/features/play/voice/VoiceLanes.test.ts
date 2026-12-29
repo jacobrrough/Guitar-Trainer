@@ -12,9 +12,11 @@ import { maxStepFor } from '../../../training/planner'
 import { VOICE_SKILLS } from '../../../training/voiceSkills'
 import { HighwayRenderer } from '../Highway'
 import { createLaneRenderer } from '../laneRenderer'
+import { VOICE_LABELS, judgementFlash } from '../playerLabels'
 import type { ScoreSummary } from '../scoring'
 import {
   BREATH_MARK,
+  LABEL_GAP,
   SAME_OCTAVE_REACH,
   TRAIL_SECONDS,
   VoiceLanesRenderer,
@@ -28,6 +30,7 @@ import {
   foldIntoWindow,
   foldTarget,
   glidePairs,
+  labelRooms,
   laneLayout,
   lanesVisibleSeconds,
   lineX,
@@ -463,6 +466,112 @@ describe('pitch lanes: what is written at a bar', () => {
   })
 })
 
+/**
+ * On a narrow phone an eighth note is narrower than a three-letter word: at 320 px "One a pen-ny" of
+ * Hot Cross Buns was written as "Onea pen-ny". Each word is given the room it has.
+ */
+describe('pitch lanes: the room a word has', () => {
+  const spot = (x: number, y: number, text: string) => ({ x, y, text })
+
+  it('reaches to the next word in its row, less a gap of a third of the letter height', () => {
+    // An eighth note at 320 px is 24.4 px wide; the words are 12 px tall.
+    expect(labelRooms([spot(64, 200, 'One'), spot(88.4, 200, 'a'), spot(112.8, 200, 'pen-')], 12)[0]).toBeCloseTo(24.4 - 4, 6)
+    expect(LABEL_GAP).toBeCloseTo(1 / 3, 6)
+    expect(labelRooms([spot(0, 200, 'One'), spot(30, 200, 'a')], 14)[0]).toBeCloseTo(30 - 14 / 3, 6)
+  })
+
+  it('a word that goes on with the next note may reach right up to it: the hyphen joins the two', () => {
+    const rooms = labelRooms([spot(0, 200, 'pen-'), spot(24.4, 200, 'ny'), spot(48.8, 200, 'two')], 12)
+    expect(rooms[0]).toBeCloseTo(24.4, 6)
+    expect(rooms[1]).toBeCloseTo(24.4 - 4, 6)
+  })
+
+  it('the last word of a row has all the room there is', () => {
+    expect(labelRooms([spot(0, 200, 'One'), spot(24, 200, 'a')], 12)[1]).toBe(Number.POSITIVE_INFINITY)
+    expect(labelRooms([spot(0, 200, 'buns')], 12)).toEqual([Number.POSITIVE_INFINITY])
+    expect(labelRooms([], 12)).toEqual([])
+  })
+
+  it('only a word in the same row takes room: one written higher or lower is passed over, and rows closer than a word is tall are one row', () => {
+    // The second word sits 20 px lower: the first may run on until the third, which is in its row again.
+    expect(labelRooms([spot(0, 200, 'Hot'), spot(24, 220, 'cross'), spot(48, 200, 'buns')], 12)[0]).toBeCloseTo(48 - 4, 6)
+    // 11 px apart, words 12 px tall would run into each other: the same row.
+    expect(labelRooms([spot(0, 200, 'Hot'), spot(24, 211, 'cross')], 12)[0]).toBeCloseTo(24 - 4, 6)
+    expect(labelRooms([spot(0, 200, 'Hot'), spot(24, 212, 'cross')], 12)[0]).toBe(Number.POSITIVE_INFINITY)
+  })
+
+  it('a bar with nothing written at it takes no room: a syllable carried on, or a note that is still hidden', () => {
+    const rooms = labelRooms([spot(0, 200, 'star'), spot(24, 200, ''), spot(48, 200, 'how')], 12)
+    expect(rooms[0]).toBeCloseTo(48 - 4, 6)
+    expect(rooms[1]).toBe(Number.POSITIVE_INFINITY)
+  })
+
+  /**
+   * Every word written while the chart is drawn through, with where it began, how wide it could be at
+   * most and its row. The stub measures seven pixels a letter, about what the 12 px letters come to.
+   */
+  function wordsDrawn(chart: Chart, size: [number, number], preference = 3) {
+    const { canvas, calls, clear } = stubCanvas(size[0], size[1])
+    const r = new VoiceLanesRenderer(canvas)
+    r.resize()
+    const touching: string[] = []
+    let narrowed = 0
+    const labels = new Set(chart.notes.map((n) => n.lyric).filter((text): text is string => !!text))
+    for (let t = 0; t <= chart.duration; t += 0.25) {
+      clear()
+      r.draw(stateOf(chart, t, { visibleSeconds: lanesVisibleSeconds(chart.tempos[0].bpm, size[0], preference) }))
+      const words = calls
+        .filter((c) => c.fn === 'fillText' && labels.has(String(c.args[0])) && c.fillStyle === 'rgba(248,250,252,0.92)')
+        .map((c) => ({ text: String(c.args[0]), x: Number(c.args[1]), y: Number(c.args[2]), max: c.args[3] === undefined ? Number.POSITIVE_INFINITY : Number(c.args[3]) }))
+        .sort((a, b) => a.x - b.x)
+      for (let i = 0; i < words.length; i++) {
+        const a = words[i]
+        const end = a.x + Math.min(a.text.length * 7, a.max)
+        if (a.max < a.text.length * 7) narrowed++
+        const next = words.slice(i + 1).find((b) => Math.abs(b.y - a.y) < 12)
+        // Separate words keep a gap; the syllables of one word may touch, and never overlap.
+        if (next && end > next.x - (a.text.endsWith('-') ? 0 : 3.9) + 1e-6) touching.push(`${a.text}|${next.text} at ${t}`)
+      }
+    }
+    return { touching, narrowed }
+  }
+
+  const wholeTune = (id: string) => arrange(VOCAL_SONGS.find((song) => song.id === id)!, { shift: 0, level: 2 })
+
+  it('Hot Cross Buns on a 320 px phone: "One" ends short of "a"', () => {
+    const drawn = wordsDrawn(wholeTune('sing-hot-cross-buns'), [320, 440])
+    expect(drawn.touching).toEqual([])
+    // It is narrowed to fit: the eighth notes are 24 px wide there and "One" is not.
+    expect(drawn.narrowed).toBeGreaterThan(0)
+  })
+
+  it('no two words of any song touch, on a narrow phone or with the view stretched to six seconds', () => {
+    for (const song of VOCAL_SONGS) {
+      for (const [size, preference] of [[[320, 440], 3], [[393, 640], 6], [[568, 230], 3]] as Array<[[number, number], number]>) {
+        expect(wordsDrawn(arrange(song, { shift: 0, level: 2 }), size, preference).touching, `${song.id} at ${size[0]} px, ${preference} s`).toEqual([])
+      }
+    }
+  })
+
+  it('where there is room nothing is narrowed: a wide screen writes every word as it is', () => {
+    expect(wordsDrawn(wholeTune('sing-hot-cross-buns'), [800, 420]).narrowed).toBe(0)
+  })
+
+  it('the app\'s own notes are given their room too: the words of a call do not run together either', () => {
+    // Two quick notes of a call on one pitch, and the same two to sing.
+    const notes = [note(0, 4, 0.3, 57, 'One'), note(1, 4.3, 0.3, 57, 'a')]
+    const chart = emptyChart({ title: 'Call', duration: 8, notes, beats: constantBeatGrid(60, 0, 8, 4), tempos: [{ time: 0, bpm: 60 }], voice: voiceOf({ cues: [cue(0, 0.3, 57, 'One'), cue(0.3, 0.3, 57, 'a')], lineStarts: [4] }) })
+    const { canvas, calls } = stubCanvas(320, 440)
+    const r = new VoiceLanesRenderer(canvas)
+    r.resize()
+    r.draw(stateOf(chart, 0, { visibleSeconds: lanesVisibleSeconds(60, 320) }))
+    const l = laneLayout(320, 440, chart.voice!, lanesVisibleSeconds(60, 320))
+    const called = calls.filter((c) => c.fn === 'fillText' && c.args[0] === 'One' && c.fillStyle === 'rgba(203,213,225,0.8)')
+    expect(called).toHaveLength(1)
+    expect(Number(called[0].args[3])).toBeCloseTo(0.3 * l.pps - 4, 6)
+  })
+})
+
 describe('pitch lanes: the arrow at a note that did not count', () => {
   const p = (status: NoteProgress['status'], reason?: NoteProgress['reason']): NoteProgress => ({ status, share: 0.1, cents: null, octave: 0, reason })
 
@@ -720,7 +829,7 @@ describe('pitch lanes: drawing', () => {
     const { canvas, texts } = stubCanvas()
     const r = new VoiceLanesRenderer(canvas)
     r.resize()
-    r.draw(stateOf(echoChart(), 5, { hud: { ...hud(1, 1, 4), streak: 12, multiplier: 4 }, lastJudgement: { text: 'Miss', at: 4.9 } }))
+    r.draw(stateOf(echoChart(), 5, { hud: { ...hud(1, 1, 4), streak: 12, multiplier: 4 }, lastJudgement: { kind: 'miss', text: 'Miss', at: 4.9 } }))
     const drawn = texts().join(' | ')
     expect(drawn).toContain('2 of 4 notes')
     expect(drawn).not.toMatch(/×|streak|SCORE|ACCURACY|%|Miss/i)
@@ -730,8 +839,37 @@ describe('pitch lanes: drawing', () => {
     const { canvas, texts } = stubCanvas()
     const r = new VoiceLanesRenderer(canvas)
     r.resize()
-    r.draw(stateOf(echoChart(), 5.2, { lastJudgement: { text: 'Perfect!', at: 5.1 } }))
+    r.draw(stateOf(echoChart(), 5.2, { lastJudgement: { kind: 'perfect', text: 'Perfect!', at: 5.1 } }))
     expect(texts()).toContain('Perfect!')
+  })
+
+  /** The colour a word was written in when it is flashed by the line at 5.2 s, or undefined when it was not written. */
+  const flashedIn = (lastJudgement: VoiceLanesState['lastJudgement'], text: string) => {
+    const { canvas, calls } = stubCanvas()
+    const r = new VoiceLanesRenderer(canvas)
+    r.resize()
+    r.draw(stateOf(echoChart(), 5.2, { lastJudgement }))
+    return calls.find((c) => c.fn === 'fillText' && c.args[0] === text)?.fillStyle
+  }
+
+  it('colours that word by what the note was, not by how it is worded: green for perfect, yellow for good', () => {
+    // The colour was chosen by comparing the word with 'Perfect!': a singer's label worded any other
+    // way was drawn yellow on every note, and no test tied the two.
+    expect(flashedIn({ kind: 'perfect', text: 'Perfect!', at: 5.1 }, 'Perfect!')).toBe('#86efac')
+    expect(flashedIn({ kind: 'good', text: 'Good', at: 5.1 }, 'Good')).toBe('#fde68a')
+    expect(flashedIn({ kind: 'perfect', text: 'Spot on!', at: 5.1 }, 'Spot on!')).toBe('#86efac')
+    expect(flashedIn({ kind: 'good', text: 'Perfect!', at: 5.1 }, 'Perfect!')).toBe('#fde68a')
+    // The singer's own words, as the player hands them over.
+    for (const kind of ['perfect', 'good'] as const) {
+      const flash = judgementFlash(VOICE_LABELS, kind, 5.1)!
+      expect(flashedIn(flash, flash.text), kind).toBe(kind === 'perfect' ? '#86efac' : '#fde68a')
+    }
+  })
+
+  it('never flashes a note that did not count, whatever word comes with it', () => {
+    expect(flashedIn({ kind: 'miss', text: 'Not quite', at: 5.1 }, 'Not quite')).toBeUndefined()
+    // It is the kind that keeps it off the screen: the guitar's word for a miss, handed over as a note that counted, is drawn.
+    expect(flashedIn({ kind: 'good', text: 'Miss', at: 5.1 }, 'Miss')).toBe('#fde68a')
   })
 
   it('fills the sung part of a bar from its start, in the colour of the dot', () => {

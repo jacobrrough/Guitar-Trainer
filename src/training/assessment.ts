@@ -256,6 +256,12 @@ export interface CheckCopy {
   focus: (skillName: string) => string
   /** Title of the task on a skill that was solid before: has it stayed? */
   retention: (skillName: string) => string
+  /**
+   * The sentence that asks for an exercise at a tempo (an exercise on a ladder of steps names its step
+   * instead, and is not asked through this). `verb` is the word the instructions of the check begin
+   * with, `tempo` the beats a minute the task is built at.
+   */
+  tempoInstructions: (verb: string, skillName: string, tempo: number) => string
   /** Title of the song task. `level` is the level index, 0 to 5. */
   song: (songTitle: string, level: number) => string
   /**
@@ -274,6 +280,7 @@ export interface CheckCopy {
 const GUITAR_CHECK_COPY: CheckCopy = {
   focus: (skillName) => `Focus: ${skillName}`,
   retention: (skillName) => `Retention: ${skillName}`,
+  tempoInstructions: (verb, skillName, tempo) => `${verb} ${skillName} at ${tempo} bpm.`,
   song: (songTitle, level) => `Stretch: ${songTitle} (Level ${level + 1})`,
   songInstructions: (verb, songTitle, level, fullSpeed) => `${verb} ${songTitle} at Level ${level + 1}${fullSpeed ? ', full speed' : ''}.`,
   line: (taskTitle, passed) => `${taskTitle}: ${passed ? 'passed' : 'not yet'}`,
@@ -285,6 +292,7 @@ function checkCopy(given: Partial<CheckCopy> = {}): CheckCopy {
   return {
     focus: given.focus ?? GUITAR_CHECK_COPY.focus,
     retention: given.retention ?? GUITAR_CHECK_COPY.retention,
+    tempoInstructions: given.tempoInstructions ?? GUITAR_CHECK_COPY.tempoInstructions,
     song: given.song ?? GUITAR_CHECK_COPY.song,
     songInstructions: given.songInstructions ?? GUITAR_CHECK_COPY.songInstructions,
     line: given.line ?? GUITAR_CHECK_COPY.line,
@@ -317,7 +325,7 @@ export function checkpointTasks(
     if (floor !== undefined) tempo = Math.max(tempo, floor)
     const asked: Partial<ExerciseParams> = { ...extra }
     let stepDifficulty: number | undefined
-    let instructions = `${verb} ${skill.name} at ${tempo} bpm.`
+    let stepSentence: string | undefined
     if (steps.length > 0) {
       // A step skill is checked as it is practised: at its one tempo, on the step the learner has
       // reached, as far as this learner can go. The limit travels with the task because the rating needs it.
@@ -333,8 +341,11 @@ export function checkpointTasks(
       // (docs/SINGING.md §6), not by the note values its drill happens to be written in.
       stepDifficulty = itemDifficulty(skill, { tempo: skill.refTempo, bonus: steps[step].bonus })
       // The step is named in the learner's words. The tempo is not theirs to change, so it is not named.
-      instructions = `${verb} ${skill.name}: ${steps[step].label}.`
+      stepSentence = `${verb} ${skill.name}: ${steps[step].label}.`
     }
+    // An exercise that speeds up is asked for in the check's own words: the guitar's name the tempo, a
+    // singer's do not (no singing lesson uses or explains beats a minute).
+    const instructions = stepSentence ?? copy.tempoInstructions(verb, skill.name, tempo)
     const bars = Math.min(barsFor(tempo), options.maxBars ?? Infinity)
     // The check plays the drill the skill is practised with (its note values, hand position and technique),
     // only longer, and is rated for those note values (on a ladder: for the step).

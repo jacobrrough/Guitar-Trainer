@@ -4,8 +4,8 @@
  * word of the pages for each instrument.
  *
  * A function that takes an instrument answers for the guitar when none is given, in the words the
- * guitar screens have always used. A singer's words name no tempo for a step exercise, no percent and
- * no milliseconds: when a sung note begins is no part of a sung result (docs/SINGING.md §12.10).
+ * guitar screens have always used. A singer's words name no tempo in numbers, no percent and no
+ * milliseconds: when a sung note begins is no part of a sung result (docs/SINGING.md §12.10).
  */
 import type { VoiceChart } from '../../chart/types'
 import { DEFAULT_RANGES, type RangeAroundEasy } from '../../music/keys'
@@ -17,6 +17,7 @@ import { stepWithin } from '../../training/learner'
 import type { AttemptResult, InstrumentId, LearnerModel, PassCriteria, Profile, SkillDef, TestTask, TestType, VoiceProfile } from '../../training/types'
 import type { ScoreSummary } from '../play/scoring'
 import { voiceResultCopy } from '../play/voice/voiceCopy'
+import { paceOf, type Pace } from '../today/todayUtils'
 
 export type FailedCriterion = 'accuracy' | 'timing' | 'spread'
 
@@ -189,18 +190,23 @@ export function sungTaskTip(summary: ScoreSummary, voice?: Pick<VoiceChart, 'gli
   return voiceResultCopy(summary, voice, { anotherGo: false }).tip
 }
 
+/** The pace of a sung task, as its tile says it: the words a block of Today uses for the same tempos (`paceOf`). */
+const PACE_WORDS: Record<Pace, string> = { slow: 'Slow', steady: 'Steady', lively: 'Lively' }
+
 /**
  * The tile on a task's card that says how it is paced. The guitar's is its tempo, for every task.
  * A singer's step exercise has one tempo for good, so its step is named instead, in the step's own
- * words; a song to sing has one speed and names its level; only an exercise that speeds up says how fast.
+ * words; a song to sing has one speed and names its level; an exercise that speeds up says how quick
+ * it is in a word. No singing lesson uses or explains beats a minute, and with plain feedback (the
+ * setting everyone starts with) no other screen shows a singer any: "Speed 60 bpm" on this tile was
+ * where they met them.
  */
 export function taskPace(task: Pick<TestTask, 'generatorId' | 'skillIds' | 'params'>, instrument: InstrumentId = 'guitar'): { label: string; value: string } {
-  const tempo = `${Math.round(task.params.tempo)} bpm`
-  if (instrument !== 'voice') return { label: 'Target tempo', value: tempo }
+  if (instrument !== 'voice') return { label: 'Target tempo', value: `${Math.round(task.params.tempo)} bpm` }
   if (task.generatorId === 'song') return { label: 'Level', value: VOICE_LEVELS[levelIndex(Number(task.params.level))].name }
   const steps = skillById(task.skillIds[0] ?? '')?.steps ?? []
   if (steps.length > 0) return { label: 'This step', value: steps[stepWithin(task.params.step, steps.length - 1, 0)].label }
-  return { label: 'Speed', value: tempo }
+  return { label: 'Pace', value: PACE_WORDS[paceOf(task.params.tempo)] }
 }
 
 const SECONDS_PER_TASK = 35

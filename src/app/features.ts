@@ -1,10 +1,14 @@
 /**
- * The singing side is built piece by piece and stays out of sight until all of it is there. Every door
- * into it (the instrument switch, the voice routes, the voice set-up) asks `voiceEnabled()` first.
+ * Singing is released: every device has both instruments. Every door into the singing side (the
+ * instrument switch, the voice routes, the voice set-up) still asks `voiceEnabled()` first, so setting
+ * this back to false takes the whole side out of sight again, as it was while it was being built.
  */
-export const VOICE_RELEASED = false
+export const VOICE_RELEASED = true
 
-/** A device can look at the voice side before the release by storing '1' under this key. */
+/**
+ * Before the release a device could look at the singing side by storing '1' under this key. It no
+ * longer decides that. What it still shows is the hidden check page (`voicePreviewKey`).
+ */
 const PREVIEW_KEY = 'gt.voice'
 
 export function voiceEnabled(): boolean {

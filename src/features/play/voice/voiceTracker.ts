@@ -3,13 +3,14 @@ import type { NoteGroup } from '../../../chart/events'
 import { findBeatIndex } from '../../../chart/timing'
 import { chartBpm, type Chart, type ChartNote, type VoiceCue, type VoiceJudge } from '../../../chart/types'
 import { freqToMidi } from '../../../music/pitch'
+import { MIN_HITS_FOR_TIMING } from '../../../training/constants'
 import type { AttemptResult } from '../../../training/types'
 import { BLEED_STEADY_MAX_LAG_SEC, BLEED_STEADY_SPREAD_SEC, detectSteadyBleed } from '../bleed'
 import type { RunTracker } from '../runTracker'
 import type { FrameOutcome, FrameSettings } from '../scoreFrame'
 import type { GroupStatus, Judgement, ScoreSummary } from '../scoring'
 import { VOICE, frameSeconds, noteWindows, perfectCents, settleWait, voiceScore, windowCentre, type NoteWindows } from './judge'
-import { LevelJump, RoomFloor, VoiceEar, centsFrom, isVoiced, octavesFrom, steadyMean, type Heard } from './voiceEar'
+import { LevelJump, RoomFloor, ShownVoice, VoiceEar, centsFrom, heldFrom, isVoiced, octavesFrom, steadyMean, type Heard } from './voiceEar'
 
 /**
  * Why a note came out as it did, for the tip on the result card (never for the score):
@@ -164,6 +165,8 @@ export class VoiceTracker implements RunTracker {
   private hop = 0
   private wait = 0
   private readonly ear: VoiceEar
+  /** What of the pitch heard is drawn as the singer's voice (the dot). It listens in a run and outside one. */
+  private readonly voice = new ShownVoice()
   private readonly jump = new LevelJump()
   private readonly floor: RoomFloor
   private speed = 1
@@ -266,6 +269,7 @@ export class VoiceTracker implements RunTracker {
     this.hop = frameSeconds(rate)
     this.wait = settleWait(rate)
     this.ear.hop = this.hop
+    this.voice.hop = this.hop
     this.floor.hop = this.hop
   }
 
@@ -736,20 +740,13 @@ export class VoiceTracker implements RunTracker {
   }
 
   /**
-   * A voice holds its pitch from one frame to the next: a vibrato of 80 cents at 7 a second moves 42
-   * cents in the 12 ms between two frames at 44.1 kHz. What moves faster is something else (the click's
-   * kick drum, whose pitch falls) and is not listened to. How fast is a pace, in cents a second, over
-   * the real time between the two frames: a frame is as long as the microphone's sample rate makes it,
-   * and the frame before may be the one before a frame the detector dropped. Octaves do not count as a
-   * jump: on a low voice the detector may flip between them.
+   * Whether this heard frame is the one before it, held: a voice keeps its pitch from one frame to the
+   * next, the click's kick drum does not, and what does not is not listened to (`heldFrom`).
    */
   private held(h: Heard): boolean {
     const last = this.lastHeard
     this.lastHeard = h
-    if (!last) return false
-    const since = h.time - last.time
-    // More than one dropped frame apart, the two are not one held sound, however alike.
-    return since > 0 && since <= 2.5 * this.hop && Math.abs(centsFrom(h.midi, last.midi)) <= VOICE.steadyRate * since
+    return heldFrom(last, h, this.hop)
   }
 
   /** Gives one heard frame to the note it counts for, if any. Returns that note. */
@@ -792,7 +789,10 @@ export class VoiceTracker implements RunTracker {
     return null
   }
 
-  /** The pitch for the dot on screen: the middle one of the last three heard, as the guitar side smooths its indicator. */
+  /**
+   * The pitch for the dot on screen: the middle one of the last three shown, as the guitar side smooths
+   * its indicator. What it is handed is a voice already (`ShownVoice`): a pitch that has been held.
+   */
   private show(midi: number | null): number | null {
     if (midi === null) {
       this.shown.length = 0
@@ -823,7 +823,9 @@ export class VoiceTracker implements RunTracker {
       }
     }
     this.ear.gate = this.floor.gate
-    const midi = this.show(isVoiced(frame, this.ear.gate) ? freqToMidi(frame.freq, VOICE.a4) : null)
+    // The dot is a voice, not whatever has a pitch: with nobody singing, the click's kick drum is clear
+    // and loud enough in every frame of its fall, and was drawn at the edge of the lanes on the beat.
+    const midi = this.show(this.voice.push(isVoiced(frame, this.ear.gate) ? freqToMidi(frame.freq, VOICE.a4) : null, frame.time))
     if (songTime === null) return { midi, isAttack, matches: false, judgement: null }
     let matches = false
     // The pitch a frame reports is that of the middle of its window.
@@ -899,7 +901,10 @@ export class VoiceTracker implements RunTracker {
   toAttemptResult(opts: { playedTempo: number; targetTempo: number; speed: number; durationSec: number }): AttemptResult {
     const hits = this.perfects + this.goods
     // How long after its written start each note that counted was first on pitch. Reported as measured: it never fails a sung run.
-    const start = hits >= 8 ? median(this.starts) : null
+    // From the count of hits at which the pass rule asks for the number (`meetsCriteria`), which is the
+    // Coach's own constant: with fewer the rule does without it, and with that many and no number it
+    // fails the run. Written here as a number of its own, the two could part, and every note right failed a check.
+    const start = hits >= MIN_HITS_FOR_TIMING ? median(this.starts) : null
     const result: AttemptResult = {
       perfects: this.perfects,
       goods: this.goods,

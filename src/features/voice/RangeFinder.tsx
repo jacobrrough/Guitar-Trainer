@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { audioEngine } from '../../audio/AudioEngine'
 import { useMicActive } from '../../audio/useMicActive'
@@ -18,6 +18,13 @@ export interface RangeFinderProps {
   onSkip?: () => void
   /** Open the microphone without a tap: permission was given on the screen before. */
   autoStart?: boolean
+  /**
+   * Called whenever the finder shows another of its screens (the first one too): the intro, each step
+   * that listens, "not heard", the starting points, the result. For a page that keeps its place while
+   * the finder changes under it (a lesson) and has to start each screen at its top. Left out, nothing
+   * is called, as in the set-up and on the My voice page.
+   */
+  onScreen?: () => void
 }
 
 type Voice = keyof typeof DEFAULT_RANGES
@@ -28,7 +35,12 @@ const CHOICE_NOTE = 1.2
 const LOOK_EVERY = 100
 const IDLE: { status: Take['status']; progress: number } = { status: 'waiting', progress: 0 }
 
-const linkClass = 'text-sm text-muted underline hover:text-slate-200'
+/**
+ * The links under the buttons ("Skip and pick a starting point", "Not now", "Find them again"). They
+ * are a line of text to the eye and 44 px high to a finger: as bare text they were 24 px, stacked
+ * 12 px apart.
+ */
+const linkClass = 'inline-flex min-h-11 items-center text-sm text-muted underline hover:text-slate-200'
 
 function Choice({ id, selected, title, hint, onClick }: { id: string; selected: boolean; title: string; hint: string; onClick: () => void }) {
   return (
@@ -54,9 +66,12 @@ function Choice({ id, selected, title, hint, onClick }: { id: string; selected: 
  * offered instead, each with its note to listen to. Same contract as the guided tuner, so the set-up,
  * a lesson and the "My voice" page can all show it. What it decides is decided in rangeFinder.ts.
  */
-export function RangeFinder({ onDone, onSkip, autoStart }: RangeFinderProps) {
+export function RangeFinder({ onDone, onSkip, autoStart, onScreen }: RangeFinderProps) {
   const listening = useMicActive()
   const [state, setState] = useState<FinderState>(newFinder)
+  // A screen of the finder is its stage, and while it listens the step it listens for: each has its own
+  // heading. Told before the browser paints, so the page is never seen half way down the new screen.
+  useLayoutEffect(() => onScreen?.(), [onScreen, state.stage, state.step])
   /** The range as the store gave it back: an easy note outside the range comes back moved. */
   const [stored, setStored] = useState<VoiceRange | null>(null)
   const [saveTrouble, setSaveTrouble] = useState(false)

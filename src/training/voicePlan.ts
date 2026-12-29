@@ -137,10 +137,15 @@ export function voiceCheckDue(profile: Profile, now: number, gentle = false): 'c
  * it, in its title ("Hot Cross Buns (Echo two lines)") and in the sentence that asks for it ("Sing Hot
  * Cross Buns: Echo two lines."), never by a level number; and a task went "done well" or "not yet".
  * A level that is no level of a song to sing leaves the song's name alone, never "undefined".
+ *
+ * An exercise that speeds up is asked for by its name alone ("Sing Step up and down."). The guitar's
+ * sentence ends "at 60 bpm": beats a minute, a unit no singing lesson uses or explains, and one a
+ * singer on plain feedback met nowhere else. How quick the task is, the card says in a word (`taskPace`).
  */
 const VOICE_CHECK_COPY: CheckCopy = {
   focus: (skillName) => skillName,
   retention: (skillName) => skillName,
+  tempoInstructions: (verb, skillName) => `${verb} ${skillName}.`,
   song: (songTitle, level) => {
     const name = sungLevelName(level)
     return name === undefined ? songTitle : `${songTitle} (${name})`

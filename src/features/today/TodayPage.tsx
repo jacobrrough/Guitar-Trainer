@@ -274,7 +274,8 @@ function FirstStepsHome({ date, instrument }: { date: string; instrument: Instru
       <Card className="flex flex-wrap items-center gap-2 text-sm text-muted">
         <span>Any time:</span>
         {copy.tools.map((tool) => (
-          <Link key={tool.to} to={tool.to} className="underline hover:text-slate-200">
+          // A singer's two links are as tall as a finger needs (44 px); the guitar's row is as it was.
+          <Link key={tool.to} to={tool.to} className={cx('underline hover:text-slate-200', instrument === 'voice' && 'inline-flex min-h-11 items-center')}>
             {tool.label}
           </Link>
         ))}
@@ -444,8 +445,12 @@ function TodayPlan({ placementDoneAt, date, instrument }: { placementDoneAt: num
 
   const startBlock = (block: Block) => navigate(blockPath(block))
 
+  // The day was ended with "My voice is tired": the card under the plan says rest, not "nice work",
+  // and no card of advice under it has a button that asks for more singing today.
+  const rested = sung && profile?.voice?.tiredOn === date
+
   const recAction = (rec: Recommendation): { label: string; run: () => void } | null => {
-    const target = adviceAction(rec, instrument, session?.plan.blocks)
+    const target = adviceAction(rec, instrument, session?.plan.blocks, rested)
     return target ? { label: target.label, run: () => navigate(target.to) } : null
   }
 
@@ -454,8 +459,6 @@ function TodayPlan({ placementDoneAt, date, instrument }: { placementDoneAt: num
   const minutesWeek = minutesThisWeek(week ?? [])
   const streak = profile?.streak ?? 0
   const complete = !!session && allFinished(session)
-  // The day was ended with "My voice is tired": the card under the plan says rest, not "nice work".
-  const rested = sung && profile?.voice?.tiredOn === date
 
   return (
     <div data-testid="today-page" data-instrument={instrument} className="flex flex-col gap-4">
@@ -543,7 +546,8 @@ function TodayPlan({ placementDoneAt, date, instrument }: { placementDoneAt: num
                 <p className="text-sm text-slate-200">{VOICE_DAY.care}</p>
                 {tired === 'idle' ? (
                   <div>
-                    <Button size="sm" disabled={busy} onClick={() => setTired('asking')} data-testid="voice-tired">
+                    {/* The one button a singer reaches for when something is not right: 44 px high, where the small button is 32. */}
+                    <Button size="sm" className="min-h-11" disabled={busy} onClick={() => setTired('asking')} data-testid="voice-tired">
                       {VOICE_DAY.tired.button}
                     </Button>
                   </div>

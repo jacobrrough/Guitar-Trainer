@@ -16,6 +16,7 @@ import {
   peekProfile,
   peekSession,
   practiceDaysBySkill,
+  profileStored,
   recentAttempts,
   recordAttempt,
   recordTest,
@@ -440,6 +441,30 @@ async function seedGuitar(): Promise<Seeded> {
   const milestoneId = (await db.milestones.add(milestone('streak:3', 1800))) as number
   return { sessionId, attemptIds, testId, milestoneId }
 }
+
+describe('whether a learner is stored on the device', () => {
+  it('is asked of the stored row, which only a set-up or a first load writes, and asking writes nothing', async () => {
+    expect(await profileStored()).toBe(false)
+    expect(await profileStored('voice')).toBe(false)
+    // Looking at a profile hands back a default and stores nothing: that is no learner.
+    await peekProfile()
+    await peekProfile('voice')
+    expect(await profileStored()).toBe(false)
+    expect(await profileStored('voice')).toBe(false)
+    expect(await db.profile.count()).toBe(0)
+  })
+
+  it('each side answers for itself', async () => {
+    await saveProfile(voiceProfile())
+    expect(await profileStored('voice')).toBe(true)
+    expect(await profileStored('guitar')).toBe(false)
+    await loadProfile()
+    expect(await profileStored()).toBe(true)
+    await resetTrainingData('voice')
+    expect(await profileStored('voice')).toBe(false)
+    expect(await profileStored()).toBe(true)
+  })
+})
 
 describe('two profiles', () => {
   it('keeps the singing profile in row 2 and leaves row 1 alone', async () => {
@@ -1292,8 +1317,11 @@ describe('a backup says which song each song number meant', () => {
       [7, 'sing-ode-to-joy', 'voice'],
     ])
     expect(data.songIndex[3].createdAt).toBe((await db.songs.get(mine))?.createdAt)
-    // Nothing of a song itself: no chart, no sound.
-    for (const entry of data.songIndex) expect(Object.keys(entry).every((key) => ['id', 'builtinId', 'instrument', 'createdAt'].includes(key))).toBe(true)
+    // Nothing of a song itself: no chart, no sound. Beside what names it, only what a bundled song's row remembers of the learner.
+    const NAMES_IT = ['id', 'builtinId', 'instrument', 'createdAt']
+    const REMEMBERS = ['bestScores', 'playCount', 'lastLevel', 'lastSpeed']
+    for (const entry of data.songIndex) expect(Object.keys(entry).every((key) => [...NAMES_IT, ...REMEMBERS].includes(key))).toBe(true)
+    expect(Object.keys(data.songIndex[3]).every((key) => NAMES_IT.includes(key))).toBe(true)
   })
 
   it('two songs of their own on the old phone: on the new one the songs to sing sit two rows further up, and every row still finds its song', async () => {
@@ -1645,5 +1673,292 @@ describe('a reset of singing and what the sung songs remember', () => {
     }
     expect(await db.songs.toArray()).toEqual(before)
     expect(await dump()).toEqual(rows)
+  })
+})
+
+/**
+ * A backup holds no songs, and the best run of each level, the count of plays and the level played last
+ * are kept on the song row, where the song page and the library read them. A reset of singing clears
+ * them and a new phone never had them: with the runs and the song items back, a song still said "not
+ * sung yet" on a level its item called done. So the backup's list of songs says, for each bundled song,
+ * what its row remembered, and the import puts that on the row the same song has here.
+ */
+describe('a backup carries what a bundled song row remembers', () => {
+  const best = (level: number, over: Partial<SongRecord['bestScores'][string]> = {}) => ({ level, score: 1700, accuracy: 1, maxStreak: 17, perfects: 17, goods: 0, misses: 0, speed: 1, date: 5, ...over })
+  const PLAYED = { bestScores: { '1': best(1), '3': best(3, { perfects: 12, goods: 3, misses: 2 }) }, playCount: 4, lastLevel: 3, lastSpeed: 0.75 }
+  const SUNG = { bestScores: { '2': best(2), '6': best(6) }, playCount: 7, lastLevel: 6, lastSpeed: 1 }
+  const AS_NEW = { bestScores: {}, playCount: 0, lastLevel: null, lastSpeed: 1 }
+  const VOICE = { instrument: 'voice' } as const
+  let clock = 9000
+
+  function row(title: string, over: Partial<SongRecord> = {}): Omit<SongRecord, 'id'> {
+    clock += 10
+    return { title, artist: '', createdAt: clock, updatedAt: clock, audioType: '', audioName: '', duration: 10, chart: { title } as SongRecord['chart'], source: 'builtin', bpm: 80, ...AS_NEW, ...over }
+  }
+  const bundled = (id: string, over: Partial<SongRecord> = {}) => row(id, { builtinId: id, ...over })
+  const own = (title: string, over: Partial<SongRecord> = {}) => row(title, { source: 'midi', ...over })
+  const add = (...rows: Omit<SongRecord, 'id'>[]) => db.songs.bulkAdd(rows as SongRecord[])
+  const byBuiltin = async (id: string) => (await db.songs.where('builtinId').equals(id).first())!
+  const memoryOf = ({ bestScores, playCount, lastLevel, lastSpeed }: SongRecord) => ({ bestScores, playCount, lastLevel, lastSpeed })
+  const remembered = async (id: string) => memoryOf(await byBuiltin(id))
+
+  async function newDevice(): Promise<void> {
+    await db.delete()
+    await db.open()
+  }
+
+  /** A phone with both sides set up: two starter songs, a song of the learner's own, two songs to sing; one of each was played. */
+  async function phone(): Promise<void> {
+    await newDevice()
+    await add(bundled('ode-to-joy', PLAYED), bundled('twinkle-twinkle'), own('My song', PLAYED), bundled('sing-hot-cross-buns', { ...VOICE, ...SUNG }), bundled('sing-mary-lamb', VOICE))
+    await seedGuitar()
+    await seedVoice()
+  }
+
+  beforeEach(phone)
+
+  it('says for each bundled song what its row remembers, and nothing of the kind for a song of the learner\'s own', async () => {
+    const index = (JSON.parse(await exportTrainingData()) as { songIndex: Array<Record<string, unknown>> }).songIndex
+    const of = (builtinId: string) => index.find((entry) => entry.builtinId === builtinId)
+    expect(of('ode-to-joy')).toMatchObject(PLAYED)
+    expect(of('twinkle-twinkle')).toMatchObject(AS_NEW)
+    expect(of('sing-hot-cross-buns')).toMatchObject(SUNG)
+    expect(of('sing-mary-lamb')).toMatchObject(AS_NEW)
+    const mine = index.find((entry) => entry.builtinId === undefined)!
+    for (const key of Object.keys(AS_NEW)) expect(key in mine, key).toBe(false)
+  })
+
+  it.each([['voice' as const], [undefined]])('reset of %s, then the backup put back on the same device: every song remembers what it did', async (side) => {
+    const before = await db.songs.toArray()
+    const json = await exportTrainingData()
+    await resetTrainingData(side)
+    expect(await remembered('sing-hot-cross-buns')).toEqual(AS_NEW)
+    await importTrainingData(json)
+    expect(await remembered('sing-hot-cross-buns')).toEqual(SUNG)
+    // Nothing else about any row moved, and the guitar rows are what they were all along.
+    expect(await db.songs.toArray()).toEqual(before)
+  })
+
+  it('a guitar learner moving phones keeps the best scores, the plays and the last level of the starter songs, whatever row a song has there', async () => {
+    const json = await exportTrainingData()
+    await newDevice()
+    // A song of their own came first on the new phone, and the starter songs were written in another order.
+    await add(own('Brought along'), bundled('twinkle-twinkle'), bundled('ode-to-joy'))
+    const there = await db.songs.toArray()
+    await importTrainingData(json)
+    expect((await byBuiltin('ode-to-joy')).id).toBe(3)
+    expect(await remembered('ode-to-joy')).toEqual(PLAYED)
+    expect(await remembered('twinkle-twinkle')).toEqual(AS_NEW)
+    // Only what the row remembers was written: the song itself, its number and its dates are this phone's.
+    expect((await db.songs.toArray()).map((song) => ({ ...song, ...AS_NEW }))).toEqual(there)
+  })
+
+  it('a singer moving phones finds each song sung as often, and as well, as on the old one', async () => {
+    const json = await exportTrainingData()
+    await newDevice()
+    await add(bundled('sing-mary-lamb', VOICE), bundled('sing-hot-cross-buns', VOICE), bundled('ode-to-joy'))
+    await importTrainingData(json)
+    expect(await remembered('sing-hot-cross-buns')).toEqual(SUNG)
+    expect(await remembered('sing-mary-lamb')).toEqual(AS_NEW)
+    expect(await remembered('ode-to-joy')).toEqual(PLAYED)
+  })
+
+  it('the backup is what the device shows afterwards: a song played on since then goes back to what the backup says, like every training row', async () => {
+    const json = await exportTrainingData()
+    await db.songs.update((await byBuiltin('sing-mary-lamb')).id, SUNG)
+    await db.songs.update((await byBuiltin('ode-to-joy')).id, { playCount: 9, lastLevel: 6 })
+    await importTrainingData(json)
+    expect(await remembered('sing-mary-lamb')).toEqual(AS_NEW)
+    expect(await remembered('ode-to-joy')).toEqual(PLAYED)
+  })
+
+  it('a file from before backups carried it is read as it was: every song row stays as the import finds it', async () => {
+    const data = JSON.parse(await exportTrainingData()) as { songIndex: Array<Record<string, unknown>> }
+    const plain = { ...data, songIndex: data.songIndex.map(({ bestScores: _b, playCount: _p, lastLevel: _l, lastSpeed: _s, ...names }) => names) }
+    await resetTrainingData('voice')
+    await db.songs.update((await byBuiltin('ode-to-joy')).id, { playCount: 9 })
+    const before = await db.songs.toArray()
+    await importTrainingData(JSON.stringify(plain))
+    expect(await db.songs.toArray()).toEqual(before)
+    // And a file with no list of songs at all.
+    const { songIndex: _songIndex, ...noList } = data
+    await importTrainingData(JSON.stringify(noList))
+    expect(await db.songs.toArray()).toEqual(before)
+  })
+
+  it('a song the learner brought is left alone, whatever a file says about it', async () => {
+    const data = JSON.parse(await exportTrainingData()) as { songIndex: Array<Record<string, unknown>> }
+    // A file edited by hand: it claims to remember something of the learner's own song.
+    const mine = data.songIndex.find((entry) => entry.builtinId === undefined)!
+    Object.assign(mine, AS_NEW)
+    await importTrainingData(JSON.stringify(data))
+    expect(memoryOf((await db.songs.where('title').equals('My song').first())!)).toEqual(PLAYED)
+  })
+
+  it('a guitar backup (version 1) puts back what the guitar songs remember, and leaves the songs to sing as they are', async () => {
+    const old = JSON.stringify({ ...JSON.parse(await exportTrainingData()), version: 1, profiles: undefined })
+    await db.songs.update((await byBuiltin('ode-to-joy')).id, AS_NEW)
+    await db.songs.update((await byBuiltin('sing-hot-cross-buns')).id, { playCount: 8 })
+    await db.songs.update((await byBuiltin('sing-mary-lamb')).id, SUNG)
+    await importTrainingData(old)
+    expect(await remembered('ode-to-joy')).toEqual(PLAYED)
+    expect(await remembered('sing-hot-cross-buns')).toEqual({ ...SUNG, playCount: 8 })
+    expect(await remembered('sing-mary-lamb')).toEqual(SUNG)
+  })
+
+  it('what a file says that is no memory of a song is not put on a row, and the import still goes through', async () => {
+    const data = JSON.parse(await exportTrainingData()) as { songIndex: Array<Record<string, unknown>>; attempts: unknown[] }
+    const of = (builtinId: string) => data.songIndex.find((entry) => entry.builtinId === builtinId)!
+    // Each of these is short of a whole memory in one way: nothing of it is taken, not even the parts that read well.
+    Object.assign(of('ode-to-joy'), { playCount: 'often' })
+    Object.assign(of('twinkle-twinkle'), { bestScores: [best(1)], playCount: 2 })
+    Object.assign(of('sing-hot-cross-buns'), { bestScores: { '2': null } })
+    delete of('sing-mary-lamb').lastSpeed
+    await db.songs.update((await byBuiltin('sing-mary-lamb')).id, SUNG)
+    const before = await db.songs.toArray()
+    expect((await importTrainingData(JSON.stringify(data))).attempts).toBe(data.attempts.length)
+    expect(await db.songs.toArray()).toEqual(before)
+    for (const playCount of [-1, Infinity, null]) {
+      Object.assign(of('ode-to-joy'), { ...PLAYED, playCount })
+      await importTrainingData(JSON.stringify(data))
+      expect(await db.songs.toArray()).toEqual(before)
+    }
+  })
+
+  it('a song that was written twice on the old device: what the first row remembers is the song\'s, as it was there', async () => {
+    await add(bundled('ode-to-joy', { playCount: 1, lastLevel: 1 }))
+    const json = await exportTrainingData()
+    await newDevice()
+    await add(bundled('ode-to-joy'))
+    await importTrainingData(json)
+    expect(await remembered('ode-to-joy')).toEqual(PLAYED)
+  })
+
+  it('rewrites no song row that already says the same: a guitar song carries its sound, megabytes of it', async () => {
+    const json = await exportTrainingData()
+    const update = vi.spyOn(db.songs, 'update')
+    try {
+      await importTrainingData(json)
+      expect(update).not.toHaveBeenCalled()
+      // One song differs: one row is written, and it is that song's.
+      const buns = (await byBuiltin('sing-hot-cross-buns')).id
+      await db.songs.where('id').equals(buns).modify({ playCount: 1 })
+      await importTrainingData(json)
+      expect(update.mock.calls.map(([id]) => id)).toEqual([buns])
+    } finally {
+      update.mockRestore()
+    }
+    expect(await remembered('sing-hot-cross-buns')).toEqual(SUNG)
+  })
+
+  it('an import that fails half way leaves the songs as they were, with everything else', async () => {
+    const data = JSON.parse(await exportTrainingData()) as { sessions: SessionRecord[] }
+    await resetTrainingData('voice')
+    const songs = await db.songs.toArray()
+    const rows = await dump()
+    // Two plans stamped for one instrument and day: the second cannot be stored, after the tables were emptied.
+    const twoPlans = { ...data, sessions: [...data.sessions, { ...session(), id: 900, instrument: 'guitar' }] }
+    await expect(importTrainingData(JSON.stringify(twoPlans))).rejects.toThrow()
+    expect(await db.songs.toArray()).toEqual(songs)
+    expect(await dump()).toEqual(rows)
+  })
+
+  it('a song that remembers something has to be on the device before the import, also when no row of the backup names it', async () => {
+    // The seeded rows name songs 3 and 9, which are no bundled songs here: nothing but the memories asks for a song.
+    const json = await exportTrainingData()
+    expect(songsBackupNeeds(json).map((song) => [song.builtinId, song.instrument])).toEqual([
+      ['ode-to-joy', undefined],
+      ['sing-hot-cross-buns', 'voice'],
+    ])
+    // Out of a guitar backup only the guitar's songs are needed.
+    expect(songsBackupNeeds(JSON.stringify({ ...JSON.parse(json), version: 1 })).map((song) => song.builtinId)).toEqual(['ode-to-joy'])
+  })
+
+  /**
+   * The list of a backup names every song row of the device that wrote it. A song to sing that is not
+   * on it was never sung by the learner the file holds, and the import takes the singer of this device
+   * away: what the song remembered of that singer goes with them, as it does in a reset. Left on the
+   * row, a song said "Sung 7 times" to a singer who starts again from the set-up.
+   */
+  describe('a song to sing that the backup does not list', () => {
+    /** The backup of a phone that never sang: a guitar learner and the two starter songs, one of them played. */
+    async function guitarPhoneBackup(): Promise<string> {
+      await newDevice()
+      await add(bundled('twinkle-twinkle'), bundled('ode-to-joy', { playCount: 2, lastLevel: 1 }))
+      await seedGuitar()
+      const json = await exportTrainingData()
+      expect((JSON.parse(json) as { songIndex: Array<{ instrument?: string }> }).songIndex.some((entry) => entry.instrument === 'voice')).toBe(false)
+      await phone()
+      return json
+    }
+
+    it('a newer backup without singing: the songs to sing of this device are as new, under the rows and numbers they had', async () => {
+      const json = await guitarPhoneBackup()
+      const before = await db.songs.toArray()
+      expect(await remembered('sing-hot-cross-buns')).toEqual(SUNG)
+      await importTrainingData(json)
+      // The singer of this device is gone with the import, easy notes and all.
+      expect((await peekProfile('voice')).voice?.range).toBeUndefined()
+      expect(await remembered('sing-hot-cross-buns')).toEqual(AS_NEW)
+      expect(await remembered('sing-mary-lamb')).toEqual(AS_NEW)
+      // The guitar songs say what the backup says, and nothing else about any row moved.
+      expect(await remembered('ode-to-joy')).toEqual({ ...AS_NEW, playCount: 2, lastLevel: 1 })
+      const forgotten = (song: SongRecord) => (song.builtinId === 'sing-hot-cross-buns' ? { ...song, ...AS_NEW } : song.builtinId === 'ode-to-joy' ? { ...song, ...AS_NEW, playCount: 2, lastLevel: 1 } : song)
+      expect(await db.songs.toArray()).toEqual(before.map(forgotten))
+    })
+
+    it('writes only the rows that remembered something', async () => {
+      const json = await guitarPhoneBackup()
+      const buns = (await byBuiltin('sing-hot-cross-buns')).id
+      const ode = (await byBuiltin('ode-to-joy')).id
+      const update = vi.spyOn(db.songs, 'update')
+      try {
+        await importTrainingData(json)
+        expect(update.mock.calls.map(([id]) => id).sort()).toEqual([ode, buns].sort())
+      } finally {
+        update.mockRestore()
+      }
+    })
+
+    it('a guitar backup (version 1) takes no singer away, so every song to sing keeps what it remembers', async () => {
+      const old = JSON.stringify({ ...JSON.parse(await guitarPhoneBackup()), version: 1, profiles: undefined })
+      await importTrainingData(old)
+      expect(await remembered('sing-hot-cross-buns')).toEqual(SUNG)
+      expect((await peekProfile('voice')).streak).toBe(5)
+    })
+
+    it('a file without a list says nothing about any song: the rows stay as the import finds them', async () => {
+      const { songIndex: _songIndex, ...noList } = JSON.parse(await guitarPhoneBackup()) as Record<string, unknown>
+      const before = await db.songs.toArray()
+      await importTrainingData(JSON.stringify(noList))
+      expect(await db.songs.toArray()).toEqual(before)
+    })
+
+    it('a song the list names without saying what it remembered is left as it is: only a song that is not named was never sung', async () => {
+      const data = JSON.parse(await exportTrainingData()) as { songIndex: Array<Record<string, unknown>> }
+      const plain = { ...data, songIndex: data.songIndex.map(({ bestScores: _b, playCount: _p, lastLevel: _l, lastSpeed: _s, ...names }) => names) }
+      await db.songs.update((await byBuiltin('sing-mary-lamb')).id, SUNG)
+      const before = await db.songs.toArray()
+      await importTrainingData(JSON.stringify(plain))
+      expect(await db.songs.toArray()).toEqual(before)
+    })
+
+    it('a guitar song the backup does not list keeps what it remembers, as it does through every reset', async () => {
+      const data = JSON.parse(await exportTrainingData()) as { songIndex: Array<{ builtinId?: string }> }
+      // The old phone had deleted the starter song that this one still has.
+      const without = { ...data, songIndex: data.songIndex.filter((entry) => entry.builtinId !== 'ode-to-joy') }
+      await importTrainingData(JSON.stringify(without))
+      expect(await remembered('ode-to-joy')).toEqual(PLAYED)
+      expect(memoryOf((await db.songs.where('title').equals('My song').first())!)).toEqual(PLAYED)
+    })
+
+    it('an import that fails half way leaves those songs as they were', async () => {
+      const data = JSON.parse(await guitarPhoneBackup()) as { sessions: SessionRecord[] }
+      const songs = await db.songs.toArray()
+      const twoPlans = { ...data, sessions: [...data.sessions, { ...session(), id: 900, instrument: 'guitar' }] }
+      await expect(importTrainingData(JSON.stringify(twoPlans))).rejects.toThrow()
+      expect(await db.songs.toArray()).toEqual(songs)
+      expect(await remembered('sing-hot-cross-buns')).toEqual(SUNG)
+    })
   })
 })

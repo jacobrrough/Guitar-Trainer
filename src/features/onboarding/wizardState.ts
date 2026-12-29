@@ -159,6 +159,43 @@ export function offersBackToGuitar(state: Pick<WizardState, 'instrument' | 'step
   return state.instrument === 'voice' && state.step === 'welcome'
 }
 
+/** What the way from the guitar set-up to singing changes: the switch, as a tap on "Singing" does. Nothing is written for either side. */
+export const TO_SINGING: Pick<AppSettings, 'instrument'> = { instrument: 'voice' }
+
+/** The one line the guitar set-up has about singing, in its two wordings (`toSingingWords`). */
+export const TO_SINGING_COPY = {
+  newcomer: 'I am here to sing',
+  back: 'Not now, back to singing',
+} as const
+
+/**
+ * The way across from the guitar set-up, the twin of "Not now, back to guitar". The set-up stands
+ * outside the shell and has no switch, and it is what opens for whoever has no guitar learner here: a
+ * new person, who was never asked what they came to learn, and a singer who tapped "Guitar" to have a
+ * look. Without this line the one could only sing, and the other only get back, by way of "Skip
+ * setup", which starts a guitar course nobody asked for.
+ *
+ * On the first screen only, like its twin, and only while the singing side is on: with it off the
+ * guitar set-up is what it always was.
+ */
+export function offersSinging(state: Pick<WizardState, 'instrument' | 'step'>, voiceOn: boolean): boolean {
+  return voiceOn && state.instrument === 'guitar' && state.step === 'welcome'
+}
+
+/**
+ * How that line reads. "Back" is only true for a singer who has been through their set-up on this
+ * device; everybody else is a person who came to sing. `singer` is the singing profile, undefined while
+ * it is still being read: the line is the newcomer's until then, so it is there from the first paint.
+ * Asked what the singer answered, never whether the row exists (see `voiceIsSetUp`).
+ *
+ * The tap is the same for both: the switch, then the first page. The shell's door sends a singer who
+ * is not set up to the singing set-up and lets one who is through to their day. Never a link straight
+ * to the singing set-up, which would walk a singer who is set up through it again.
+ */
+export function toSingingWords(singer: Pick<Profile, 'experience' | 'placementDoneAt'> | undefined): string {
+  return singer && voiceIsSetUp(singer) ? TO_SINGING_COPY.back : TO_SINGING_COPY.newcomer
+}
+
 /**
  * What to save when the wizard is left early. Every answer given so far is kept (a left-handed
  * player must not end up with right-handed diagrams); only unanswered questions get the beginner default.

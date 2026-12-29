@@ -16,7 +16,7 @@ import type { AttemptResult } from '../../training/types'
 import { useProfile } from '../../training/useTraining'
 import { MOVED_DOWN, voiceIsSetUp } from '../../training/voicePlan'
 import { loadVoiceProfile, setKeyNudge } from '../../training/voiceProfile'
-import { NotCountedCard } from '../play/NotCountedCard'
+import { NotCountedCard, PlayerOverlay } from '../play/NotCountedCard'
 import { Player, type PlayerHandle } from '../play/Player'
 import { runVerdict, type RunVerdict } from '../play/runVerdict'
 import type { ScoreSummary } from '../play/scoring'
@@ -90,41 +90,41 @@ function SingResults({
   onBack: () => void
 }) {
   return (
-    <div className="absolute inset-0 flex items-center justify-center overflow-y-auto bg-bg/85 p-4" data-testid="results">
-      <div className="w-full max-w-md rounded-2xl border border-line bg-panel p-5 text-center shadow-xl sm:p-6">
-        <div className="text-xs uppercase tracking-wide text-muted">{heading}</div>
-        <p className="mt-2 text-xl font-semibold" data-testid="sing-result-line">
-          {line}
+    // The player's own overlay: on a phone held sideways this card is taller than the lane area, and
+    // centred by the box around it, its top (the level, half of the result line) could not be scrolled to.
+    <PlayerOverlay testId="results">
+      <div className="text-xs uppercase tracking-wide text-muted">{heading}</div>
+      <p className="mt-2 text-xl font-semibold" data-testid="sing-result-line">
+        {line}
+      </p>
+      {tip && (
+        <p className="mt-3 text-sm text-slate-200" data-testid="sing-result-tip">
+          {tip}
         </p>
-        {tip && (
-          <p className="mt-3 text-sm text-slate-200" data-testid="sing-result-tip">
-            {tip}
-          </p>
-        )}
-        {results.practice && <p className="mt-3 text-sm text-muted">{SING_COPY.practiceRun}</p>}
-        {results.newBest && <p className="mt-3 text-sm text-green-200">{SING_COPY.newBest}</p>}
-        {results.keyLowered && (
-          <p className="mt-3 text-sm text-amber-200" data-testid="sing-key-lowered">
-            {MOVED_DOWN}
-          </p>
-        )}
-        {next !== null && <p className="mt-3 text-sm text-green-200">{SING_COPY.readyForNext(VOICE_LEVELS[next].name)}</p>}
-        <div className="mt-5 flex flex-wrap justify-center gap-2">
-          {/* Off for the moment the run takes to be saved (see `singsAgainAtOnce`); a script that taps at once waits for it. */}
-          <Button variant={next === null ? 'primary' : 'secondary'} onClick={onAgain} disabled={results.saving} data-testid="sing-again">
-            <RotateCcw className="h-4 w-4" /> {SING_COPY.again}
+      )}
+      {results.practice && <p className="mt-3 text-sm text-muted">{SING_COPY.practiceRun}</p>}
+      {results.newBest && <p className="mt-3 text-sm text-green-200">{SING_COPY.newBest}</p>}
+      {results.keyLowered && (
+        <p className="mt-3 text-sm text-amber-200" data-testid="sing-key-lowered">
+          {MOVED_DOWN}
+        </p>
+      )}
+      {next !== null && <p className="mt-3 text-sm text-green-200">{SING_COPY.readyForNext(VOICE_LEVELS[next].name)}</p>}
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
+        {/* Off for the moment the run takes to be saved (see `singsAgainAtOnce`); a script that taps at once waits for it. */}
+        <Button variant={next === null ? 'primary' : 'secondary'} onClick={onAgain} disabled={results.saving} data-testid="sing-again">
+          <RotateCcw className="h-4 w-4" /> {SING_COPY.again}
+        </Button>
+        {next !== null && (
+          <Button variant="primary" onClick={() => onNext(next)} data-testid="sing-next-level">
+            {SING_COPY.nextLevel(VOICE_LEVELS[next].name)}
           </Button>
-          {next !== null && (
-            <Button variant="primary" onClick={() => onNext(next)} data-testid="sing-next-level">
-              {SING_COPY.nextLevel(VOICE_LEVELS[next].name)}
-            </Button>
-          )}
-          <Button variant="ghost" onClick={onBack} data-testid="sing-back">
-            {SING_COPY.backToSong}
-          </Button>
-        </div>
+        )}
+        <Button variant="ghost" onClick={onBack} data-testid="sing-back">
+          {SING_COPY.backToSong}
+        </Button>
       </div>
-    </div>
+    </PlayerOverlay>
   )
 }
 
@@ -342,11 +342,12 @@ function SingSong({ record, song, asked, singer }: { record: SongRecord; song: V
             {key.fits && (
               <>
                 <p className="mt-3 text-xs text-muted">{SING_COPY.keyHelp}</p>
+                {/* Side by side and each stores a key at once: 44 px high, where the small button is 32. */}
                 <div className="mt-2 flex gap-2">
-                  <Button size="sm" disabled={key.lower === null || moving} onClick={() => void move(-1)} data-testid="sing-lower">
+                  <Button size="sm" className="min-h-11" disabled={key.lower === null || moving} onClick={() => void move(-1)} data-testid="sing-lower">
                     {SING_COPY.lower}
                   </Button>
-                  <Button size="sm" disabled={key.higher === null || moving} onClick={() => void move(1)} data-testid="sing-higher">
+                  <Button size="sm" className="min-h-11" disabled={key.higher === null || moving} onClick={() => void move(1)} data-testid="sing-higher">
                     {SING_COPY.higher}
                   </Button>
                 </div>

@@ -652,9 +652,10 @@ describe.skipIf(!dir)('the takes of the walk through the singing side', () => {
 /**
  * Not a take, and never skipped: what keeps the page of the early proof out of sight. /voice-check is
  * registered by `voicePreviewKey()` alone (src/main.tsx), so the page is for whoever stored the key and
- * for nobody else, before the release and after it. The browser check sees the first half ("without
- * the key the page does not exist"); what the release changes cannot be seen there until the flag is
- * flipped, so it is asked here of the same source with the flag read as true.
+ * for nobody else. The singing side is released (`VOICE_RELEASED` is true), which shows the switch to
+ * everyone; the check page stays with the key. The browser check sees one half ("without the key the
+ * page does not exist"); that the released flag alone does not open it is asked here of the module
+ * itself.
  */
 describe('the key that shows the hidden check page', () => {
   const stubStorage = (stored: Record<string, string>) => vi.stubGlobal('localStorage', { getItem: (key: string) => stored[key] ?? null })
@@ -687,11 +688,11 @@ describe('the key that shows the hidden check page', () => {
     expect(voicePreviewKey()).toBe(false)
   })
 
-  it('is not the release: once the singing side is released, a device without the key still has no check page', async () => {
-    // The module as it will be on the day of the release: the same source, with the one flag flipped.
+  it('is not the release: with the singing side released, a device without the key still has no check page', async () => {
+    // Read from the source, so the case fails by name if the flag is ever put back without a thought for this page.
     const source = readFileSync(path.resolve('src/app/features.ts'), 'utf8')
-    expect(source).toContain('export const VOICE_RELEASED = false')
-    const released = stripTypeScriptTypes(source.replace('export const VOICE_RELEASED = false', 'export const VOICE_RELEASED = true'))
+    expect(source).toContain('export const VOICE_RELEASED = true')
+    const released = stripTypeScriptTypes(source)
     const after: typeof import('../../../app/features') = await import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(released)}`)
     expect(after.VOICE_RELEASED).toBe(true)
     stubStorage({})

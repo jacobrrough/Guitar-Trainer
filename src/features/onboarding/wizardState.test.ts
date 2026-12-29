@@ -10,6 +10,8 @@ import { StartHere } from './StartHere'
 import {
   BACK_TO_GUITAR,
   SET_UP_NOTICE_MS,
+  TO_SINGING,
+  TO_SINGING_COPY,
   VOICE_SETUP_COPY,
   VOICE_SETUP_PATH,
   canContinue,
@@ -19,6 +21,7 @@ import {
   initialWizardState,
   leaveSetUpNotice,
   offersBackToGuitar,
+  offersSinging,
   offersSkipSetup,
   setUpDoor,
   setUpNotice,
@@ -29,6 +32,7 @@ import {
   summarise,
   takeSetUpNotice,
   toSetup,
+  toSingingWords,
   toVoiceSetup,
   voiceSettings,
   wizardInstrument,
@@ -36,6 +40,13 @@ import {
   type WizardAction,
   type WizardState,
 } from './wizardState'
+
+/**
+ * The singing side is switched by hand in this file, not by the release constant or a stored key: the
+ * cases below say what the screens do with it on and with it off, whatever the release says.
+ */
+const side = vi.hoisted(() => ({ on: false }))
+vi.mock('../../app/features', () => ({ VOICE_RELEASED: false, voiceEnabled: () => side.on, voicePreviewKey: () => false }))
 
 describe('wizardState', () => {
   it('has beginner defaults', () => {
@@ -385,11 +396,11 @@ describe('the phone bar on the narrowest phones', () => {
 
   afterEach(() => {
     updateSettings({ instrument: 'guitar' })
-    vi.unstubAllGlobals()
+    side.on = false
   })
 
   it("a singer's six labels are set smaller and closer on a screen narrower than 359 px", () => {
-    vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'gt.voice' ? '1' : null), setItem: () => undefined })
+    side.on = true
     updateSettings({ instrument: 'voice' })
     const bar = tabs(draw())
     expect(bar.map((t) => t.label)).toEqual(['Today', 'Songs', 'Progress', 'My voice', 'Metronome', 'Settings'])
@@ -400,7 +411,7 @@ describe('the phone bar on the narrowest phones', () => {
 
   it("the guitar's bar carries no such rule, with the singing side on or off", () => {
     for (const voiceOn of [false, true]) {
-      vi.stubGlobal('localStorage', { getItem: (key: string) => (voiceOn && key === 'gt.voice' ? '1' : null), setItem: () => undefined })
+      side.on = voiceOn
       const bar = tabs(draw())
       expect(bar.map((t) => t.label)).toEqual(['Today', 'Songs', 'Progress', 'Tuner', 'Metronome', 'Settings'])
       for (const tab of bar) {
@@ -410,7 +421,7 @@ describe('the phone bar on the narrowest phones', () => {
     }
   })
 
-  it('a setting left on singing by a preview does not change the bar once the singing side is off', () => {
+  it('a setting that says singing does not change the bar while the singing side is off', () => {
     updateSettings({ instrument: 'voice' })
     const bar = tabs(draw())
     expect(bar.map((t) => t.label)).toContain('Tuner')
@@ -427,7 +438,7 @@ describe('a line left for the first screen of the singing set-up', () => {
   const NOW = 1_000_000
   afterEach(() => {
     clearSetUpNotice()
-    vi.unstubAllGlobals()
+    side.on = false
   })
 
   it('there is none until one is left', () => {
@@ -527,13 +538,14 @@ describe('a line left for the first screen of the singing set-up', () => {
   })
 
   describe('on the screen', () => {
-    /** The preview key that shows the singing side on a device before it is released. */
-    const previewSinging = () => vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'gt.voice' ? '1' : null), setItem: () => undefined })
+    const withSinging = () => {
+      side.on = true
+    }
     const draw = (address: string) => renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: [address] }, createElement(StartHere)))
     const LINE = 'Guitar and singing training data reset.'
 
     it('the first screen of the singing set-up says it as a status line, above its question', () => {
-      previewSinging()
+      withSinging()
       leaveSetUpNotice(LINE)
       const html = draw(VOICE_SETUP_PATH)
       expect(html).toContain('data-instrument="voice"')
@@ -543,7 +555,7 @@ describe('a line left for the first screen of the singing set-up', () => {
     })
 
     it('without a line the first screen is as it was: no status line, empty or otherwise', () => {
-      previewSinging()
+      withSinging()
       const html = draw(VOICE_SETUP_PATH)
       expect(html).toContain(VOICE_SETUP_COPY.welcome.question)
       expect(html).not.toContain('start-notice')
@@ -551,12 +563,119 @@ describe('a line left for the first screen of the singing set-up', () => {
     })
 
     it('the guitar set-up never says it, and leaves it for the singing set-up', () => {
-      previewSinging()
+      withSinging()
       leaveSetUpNotice(LINE)
       const html = draw('/start')
       expect(html).toContain('data-instrument="guitar"')
       expect(html).not.toContain(LINE)
       expect(setUpNotice()).toBe(LINE)
+    })
+  })
+})
+
+/**
+ * A new person opens the app on the guitar set-up, and so does a singer who taps "Guitar" on a device
+ * that has no guitar learner. Neither screen had a word about singing, and the set-up stands outside
+ * the shell, so it has no switch. Its first screen now has one line that does what the switch does.
+ */
+describe('the way from the guitar set-up to singing', () => {
+  const guitar = () => initialWizardState(true)
+  const setUp = { experience: 'new' as const, placementDoneAt: 1 }
+
+  afterEach(() => {
+    side.on = false
+  })
+
+  it('is offered on the first screen of the guitar set-up, answered or not, while the singing side is on', () => {
+    expect(offersSinging(guitar(), true)).toBe(true)
+    expect(offersSinging(walk(guitar(), { type: 'setExperience', value: 'played' }), true)).toBe(true)
+  })
+  it('is not there while the singing side is off, on any screen', () => {
+    for (const step of stepOrder(true)) expect(offersSinging({ instrument: 'guitar', step }, false), step).toBe(false)
+  })
+  it('is on the first screen only: every later screen is about the guitar and nothing else', () => {
+    let s = walk(guitar(), { type: 'setExperience', value: 'new' })
+    for (const step of stepOrder(true, 'new').slice(1)) {
+      s = wizardReducer(s, next)
+      expect(s.step).toBe(step)
+      expect(offersSinging(s, true), step).toBe(false)
+    }
+  })
+  it('is never offered by the singing set-up, which has its own way back to the guitar', () => {
+    for (const step of stepOrder(true, null, 'voice')) expect(offersSinging({ instrument: 'voice', step }, true), step).toBe(false)
+    // One set-up, one way across: never both on a screen, and on each first screen exactly one.
+    for (const instrument of ['guitar', 'voice'] as const) {
+      for (const step of stepOrder(true, null, instrument)) {
+        const ways = [offersSinging({ instrument, step }, true), offersBackToGuitar({ instrument, step })].filter(Boolean).length
+        expect(ways, `${instrument} ${step}`).toBe(step === 'welcome' ? 1 : 0)
+      }
+    }
+  })
+  it('does what a tap on "Singing" in the switch does, and nothing else', () => {
+    expect(TO_SINGING).toEqual({ instrument: 'voice' })
+  })
+  it('says "I am here to sing" to a new person, and "back" only to a singer who is set up on this device', () => {
+    expect(toSingingWords({})).toBe('I am here to sing')
+    expect(toSingingWords(setUp)).toBe('Not now, back to singing')
+    expect(toSingingWords({ experience: 'played', placementDoneAt: 5 })).toBe('Not now, back to singing')
+    // While the singing profile is still being read the line is the newcomer's: it is there from the first paint.
+    expect(toSingingWords(undefined)).toBe('I am here to sing')
+  })
+  it('goes by what the singer answered in their set-up, not by whether a singing profile is stored', () => {
+    // The range finder stores the easy notes on the singing profile before the set-up is finished.
+    expect(toSingingWords({ experience: undefined, placementDoneAt: undefined })).toBe(TO_SINGING_COPY.newcomer)
+    expect(toSingingWords({ experience: 'new' })).toBe(TO_SINGING_COPY.newcomer)
+    expect(toSingingWords({ placementDoneAt: 1 })).toBe(TO_SINGING_COPY.newcomer)
+  })
+  it('is worded like everything else a new person reads: short, plain, nothing that puts off', () => {
+    const banned = /\b(bpm|ratings?|accuracy|reps?|tiers?|push\w*|belt\w*|louder|wrong\w*|fail\w*|cents|latency|calibrat\w*)\b|as loud|tone deaf/i
+    for (const text of Object.values(TO_SINGING_COPY)) {
+      expect(text, text).not.toMatch(banned)
+      expect(text.split(/\s+/).length, text).toBeLessThanOrEqual(6)
+      expect(text, text).toMatch(/\bsing(ing)?\b/)
+    }
+    expect(TO_SINGING_COPY.back).toBe(VOICE_SETUP_COPY.welcome.backToGuitar.replace('guitar', 'singing'))
+  })
+
+  describe('on the screen', () => {
+    const draw = (address: string) => renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: [address] }, createElement(StartHere)))
+    const LINK = /<button[^>]*data-testid="start-to-singing"[^>]*>([^<]*)<\/button>/
+
+    it('with the singing side on, the first screen of the guitar set-up ends with the line, under its three answers', () => {
+      side.on = true
+      const html = draw('/start')
+      expect(html).toContain('data-instrument="guitar"')
+      expect(LINK.exec(html)?.[1]).toBe('I am here to sing')
+      const at = (id: string) => html.indexOf(`data-testid="${id}"`)
+      expect(at('start-experience-played')).toBeGreaterThan(0)
+      expect(at('start-to-singing')).toBeGreaterThan(at('start-experience-played'))
+      expect(at('start-next')).toBeGreaterThan(at('start-to-singing'))
+    })
+
+    it('with the singing side off, the guitar set-up has no word of singing', () => {
+      const html = draw('/start')
+      expect(html).toContain('Have you played guitar before?')
+      expect(html).not.toContain('start-to-singing')
+      expect(html).not.toMatch(/\bsing/i)
+    })
+
+    it('takes nothing from the guitar set-up: the same screen, tag for tag, with one line more', () => {
+      const off = draw('/start')
+      side.on = true
+      const on = draw('/start')
+      expect(on).not.toBe(off)
+      expect(on.replace(/<button[^>]*data-testid="start-to-singing"[^>]*>[^<]*<\/button>/, '')).toBe(off)
+      // What the virtual student taps on this screen is still there, once each, in the order it always had.
+      const ids = [...on.matchAll(/data-testid="(start-[a-z-]+)"/g)].map((m) => m[1])
+      expect(ids).toEqual(['start-here', 'start-skip', 'start-experience-new', 'start-experience-some', 'start-experience-played', 'start-to-singing', 'start-next'])
+    })
+
+    it('the singing set-up keeps its way back to the guitar and shows no way to itself', () => {
+      side.on = true
+      const html = draw(VOICE_SETUP_PATH)
+      expect(html).toContain('data-instrument="voice"')
+      expect(html).toContain('data-testid="start-back-to-guitar"')
+      expect(html).not.toContain('start-to-singing')
     })
   })
 })

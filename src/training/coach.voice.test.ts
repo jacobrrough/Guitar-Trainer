@@ -7,10 +7,12 @@
  * and the store, as the screens do.
  */
 import 'fake-indexeddb/auto'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getSettings, updateSettings, type AppSettings } from '../app/settings'
 import { db } from '../db/db'
+import { CHECK_SEEDS } from '../features/dev/VoiceCheckPage'
 import { createDemoSong } from '../features/library/demoSong'
+import { DEFAULT_RANGES } from '../music/keys'
 import { COURSE } from '../lessons/course'
 import { finishLesson } from '../lessons/finish'
 import { completeLesson, courseProgress } from '../lessons/store'
@@ -31,6 +33,7 @@ import {
   finishedLessons,
   getOrCreateTodaySession,
   markVoiceTired,
+  rangeToSingIn,
   recordExerciseRep,
   recordFelt,
   recordLessonDrill,
@@ -43,7 +46,8 @@ import {
   type FirstStepsSetup,
 } from './coach'
 import { DRILL_REV, PLACEMENT_PASS_MIN_RATING, UNLOCK_RATING, VOICE_TEST_PASS } from './constants'
-import { exerciseParams } from './exercises'
+import { exerciseParams, generateExercise } from './exercises'
+import { DEFAULT_TUNING } from './exercises/builder'
 import { skillById, skillsFor } from './instruments'
 import { listMilestones } from './milestoneStore'
 import { fitSongPasses, maxStepFor, planPlayingMinutes, songPassSeconds } from './planner'
@@ -269,6 +273,143 @@ beforeEach(async () => {
   await db.songs.clear()
   updateSettings({ handedness: 'right', guitarType: 'acoustic' })
   vi.mocked(installBuiltInSongs).mockClear()
+})
+
+/**
+ * "A singer always has a range to sing in: the stored one, else the starting range of a lower voice"
+ * (docs/SINGING.md section 1). The exercise builder and the screens answered that way; the Coach passed
+ * a missing range on as missing, and then every song fitted as written and every ladder went to its
+ * top. One function answers it for the Coach now.
+ */
+describe('the range a singer sings in', () => {
+  const stored: VoiceRange = { low: 57, high: 69, easy: 62, source: 'measured', at: 7 }
+
+  it('is the stored range, as it is stored', () => {
+    expect(rangeToSingIn({ range: stored })).toBe(stored)
+    const picked: VoiceRange = { ...DEFAULT_RANGES.higher, source: 'default', at: 3 }
+    expect(rangeToSingIn({ range: picked })).toBe(picked)
+  })
+
+  it('is the starting range of a lower voice when none is stored, or nothing is known of the singer', () => {
+    expect(rangeToSingIn({})).toMatchObject(DEFAULT_RANGES.lower)
+    expect(rangeToSingIn(undefined)).toMatchObject(DEFAULT_RANGES.lower)
+    // Marked as a starting range, so nobody takes it for a measurement.
+    expect(rangeToSingIn({}).source).toBe('default')
+  })
+
+  it('is the range an exercise is built in when it is given none, so the plan and the exercise agree', () => {
+    const skill = skillById('voice.pitch.match')!
+    const built = generateExercise(skill, skill.generators[0], exerciseParams(skill, skill.generators[0], skill.startTempo, { step: 0, bars: 8 }), DEFAULT_TUNING).params
+    const { low, high, easy } = rangeToSingIn(undefined)
+    expect([built.low, built.high, built.easy]).toEqual([low, high, easy])
+  })
+
+  it('ends the ladders where the builder ends them: slides and bigger jumps stop at their second step', () => {
+    const lower = rangeToSingIn({})
+    expect(maxStepFor(skillById('voice.range.slides')!, lower)).toBe(1)
+    expect(maxStepFor(skillById('voice.interval.leaps')!, lower)).toBe(1)
+    // Passed on as missing, the same question used to answer "every step".
+    expect(maxStepFor(skillById('voice.range.slides')!, undefined)).toBe(2)
+  })
+
+  it('holds back the songs the song page would not sing in those notes', () => {
+    const lower = rangeToSingIn({})
+    const wide = VOCAL_SONGS.filter((song) => !songKey(song, lower).fits).map((song) => song.id)
+    expect(wide.sort()).toEqual(['sing-amazing-grace', 'sing-happy-birthday', 'sing-london-bridge', 'sing-twinkle'])
+  })
+})
+
+/**
+ * The hidden page /voice-check hands the browser check two seeded learners (`CheckSeeds`). A seed runs
+ * the set-up with made-up answers, and the page is also the one the owner opens on a real phone. Run
+ * there, on a device that has that learner, a seed wrote over what a person did: the answers went back
+ * to the set-up's defaults, the guitar course was ended, a round nobody played was rated. Each seed now
+ * asks first and stops before its first write.
+ */
+describe('the seeded learners of the hidden check page', () => {
+  /** Every training row and every song row of the device, and what the settings say. */
+  const device = async () => ({
+    profile: await db.profile.toArray(),
+    lessons: await db.lessons.toArray(),
+    skills: await db.skillStates.toArray(),
+    attempts: await db.attempts.toArray(),
+    sessions: await db.sessions.toArray(),
+    songItems: await db.songItems.toArray(),
+    tests: await db.tests.toArray(),
+    milestones: await db.milestones.toArray(),
+    songs: await db.songs.toArray(),
+    settings: getSettings(),
+  })
+
+  afterEach(() => {
+    updateSettings({ instrument: 'guitar', voiceHeadphones: false })
+  })
+
+  it('on an empty device each seed writes its learner, as the browser check needs them: a guitar learner out of the course with a plan, then a singer beside them', async () => {
+    await CHECK_SEEDS.guitarist()
+    const guitar = await loadProfile()
+    expect(guitar.experience).toBe('new')
+    expect(guitar.firstStepsDoneAt).toBeDefined()
+    expect(await getSession(TODAY)).toBeDefined()
+    expect((await recentAttempts({ instrument: 'guitar' })).length).toBe(1)
+    expect(await db.profile.count()).toBe(1)
+
+    await CHECK_SEEDS.singer({ voice: 'higher', headphones: true })
+    const singer = await loadProfile('voice')
+    expect(voiceIsSetUp(singer)).toBe(true)
+    expect(singer.voice?.range).toMatchObject(DEFAULT_RANGES.higher)
+    expect(getSettings()).toMatchObject({ instrument: 'voice', voiceHeadphones: true })
+    // The guitar learner the first seed made is as the first seed left them.
+    expect(await loadProfile()).toEqual(guitar)
+  })
+
+  it('the guitar seed refuses a device that has a guitar learner, and nothing of theirs is written over', async () => {
+    // A person who answered the set-up their own way and is still in the course.
+    await startFirstSteps({ ...guitarSetup, experience: 'some', goalSongId: 'ode-to-joy' }, at)
+    await updatePrefs({ dailyMinutes: 30 })
+    const before = await device()
+    await expect(CHECK_SEEDS.guitarist()).rejects.toThrow(/already has a guitar learner/)
+    expect(await device()).toEqual(before)
+    const mine = await loadProfile()
+    expect(mine).toMatchObject({ experience: 'some', goalSongId: 'ode-to-joy', dailyMinutes: 30 })
+    expect(getSettings()).toMatchObject({ handedness: 'left', guitarType: 'electric' })
+    expect(mine.firstStepsDoneAt).toBeUndefined()
+    expect(await recentAttempts({ instrument: 'guitar' })).toEqual([])
+  })
+
+  it('the singer seed refuses a device that has a singer, writes nothing and leaves the switch where it was', async () => {
+    await saveVoiceRange(OCTAVE, at)
+    await startFirstSteps({ experience: 'some', dailyMinutes: 20, goalSongId: 'sing-ode-to-joy' }, at, 'voice')
+    updateSettings({ instrument: 'guitar', voiceHeadphones: true })
+    const before = await device()
+    await expect(CHECK_SEEDS.singer({ experience: 'played', voice: 'higher', headphones: false })).rejects.toThrow(/already has a singing profile/)
+    expect(await device()).toEqual(before)
+    expect((await loadVoiceProfile()).range).toEqual(OCTAVE)
+    expect(getSettings()).toMatchObject({ instrument: 'guitar', voiceHeadphones: true })
+  })
+
+  it('easy notes that were found are a singer to the seed, set-up finished or not: it would put a starting range in their place', async () => {
+    // The range finder stores its result before the set-up ends.
+    await saveVoiceRange(WIDE, at)
+    expect(voiceIsSetUp(await peekProfile('voice'))).toBe(false)
+    const before = await device()
+    await expect(CHECK_SEEDS.singer()).rejects.toThrow(/already has a singing profile/)
+    expect(await device()).toEqual(before)
+    expect((await loadVoiceProfile()).range).toEqual(WIDE)
+  })
+
+  it('each side answers for itself: a singer does not stop the guitar seed, and a guitar learner does not stop the singer seed', async () => {
+    await saveVoiceRange(OCTAVE, at)
+    await startFirstSteps({ experience: 'new', dailyMinutes: 10 }, at, 'voice')
+    const singer = await loadProfile('voice')
+    await CHECK_SEEDS.guitarist()
+    expect((await loadProfile()).firstStepsDoneAt).toBeDefined()
+    expect(await loadProfile('voice')).toEqual(singer)
+
+    await resetTrainingData('voice')
+    await CHECK_SEEDS.singer()
+    expect(voiceIsSetUp(await loadProfile('voice'))).toBe(true)
+  })
 })
 
 describe('the singing set-up', () => {
@@ -796,10 +937,12 @@ describe('the plan of a singer', () => {
     expect(SKILLS.find((s) => s.id === blockOf(guitar, 'focus').skillId)?.tier).toBe(0)
   })
 
-  it('plans and builds for a singer whose range was never saved, and guesses no range into the profile', async () => {
-    // The set-up always saves a range on the way. This is the profile of a set-up that was cut short there.
+  it('plans and builds for a singer whose range was never saved in the starting range of a lower voice, and guesses no range into the profile', async () => {
+    // The set-up always saves a range on the way. This is the profile of a set-up that was cut short
+    // there, or of a backup edited by hand: no screen leads to it.
     await startFirstSteps({ experience: 'played', dailyMinutes: 20 }, at, 'voice')
     expect((await loadVoiceProfile()).range).toBeUndefined()
+    const lower = rangeToSingIn(await loadVoiceProfile())
 
     const day = await voiceDay()
 
@@ -807,21 +950,37 @@ describe('the plan of a singer', () => {
     expect(exercisesOf(day).length).toBeGreaterThan(1)
     expect(songsOf(day).length).toBeGreaterThan(0)
     for (const block of exercisesOf(day)) {
-      // No limit is stored with a block when no range says where a ladder ends.
-      expect('maxStep' in block.params, block.skillId).toBe(false)
-      // Built without a range, an exercise says itself which notes it used: the smallest range there is.
+      // Built without a range, an exercise says itself which notes it used: the eight notes the day was planned in.
       const exercise = exerciseForBlock(block)
       expect(exercise.chart.notes.length, block.skillId).toBeGreaterThan(0)
-      expect(Number(exercise.params.high) - Number(exercise.params.low), block.skillId).toBe(7)
+      expect([exercise.params.low, exercise.params.high], block.skillId).toEqual([lower.low, lower.high])
+      // And it is the step the plan asked for: the plan knows where a ladder ends in those notes.
+      if ('step' in block.params) expect(exercise.params.step, block.skillId).toBe(block.params.step)
       const out = await recordExerciseRep(day, block, exercise, clean(), neverSynced, at)
       expect(out.attempt.instrument).toBe('voice')
     }
-    // Every song is sung as written, so none is left out for its key; the skills a song needs still hold it back.
+    // The Coach offers the songs that fit those eight notes, which are the songs the song page will sing:
+    // one it would list under "Comes later" is never planned.
     const offered = (await songSummaries('voice')).map((s) => s.builtinId)
-    expect(offered).toContain('sing-london-bridge')
-    expect(offered).not.toContain('sing-amazing-grace')
+    expect(offered).toContain('sing-hot-cross-buns')
+    expect(offered).toContain('sing-mary-lamb')
+    for (const id of offered) expect(songKey(vocalSong(id!)!, lower).fits, id).toBe(true)
+    // London Bridge spans nine semitones: it waits for a range that holds it.
+    expect(offered).not.toContain('sing-london-bridge')
     // Nothing above invented a range.
     expect((await loadVoiceProfile()).range).toBeUndefined()
+  })
+
+  it('for that singer a ladder ends where it ends in the starting range: no step is planned that the exercise cannot build', async () => {
+    await startFirstSteps({ experience: 'played', dailyMinutes: 20 }, at, 'voice')
+    expect((await loadVoiceProfile()).range).toBeUndefined()
+    // "Slides" goes up to note 3, to note 5 (seven semitones) and to note 8 (twelve). Eight notes hold the second.
+    await updatePrefs({ pinnedSkillId: 'voice.range.slides' }, 'voice')
+    await db.skillStates.put(skillState('voice.range.slides', 55, { step: 2 }))
+    const focus = blockOf(await voiceDay(), 'focus')
+    expect(focus.skillId).toBe('voice.range.slides')
+    expect(focus.params).toMatchObject({ step: 1, startStep: 1, maxStep: 1 })
+    expect(exerciseForBlock(focus).params.step).toBe(1)
   })
 
   it('stores how far up a ladder this voice can go, and never plans a step the range cannot hold', async () => {
@@ -1494,7 +1653,9 @@ describe('the weekly check of a singer', () => {
     // "Step up and down" has been brought to 80 by practice, and is the exercise the check asks for.
     await db.skillStates.put(skillState('voice.pitch.steps', 55, { tempoCeiling: 80 }))
     const [task] = await checkTasks('voice.pitch.steps')
-    expect(task.instructions).toBe('Sing Step up and down at 80 bpm.')
+    // Asked for by its name alone: a singer is shown no beats a minute. The tempo is in the task's params.
+    expect(task.instructions).toBe('Sing Step up and down.')
+    expect(task.params.tempo).toBe(80)
     const result = sung({ perfects: 1, goods: 9, total: 10, playedTempo: 80, targetTempo: 80 })
     expect(evaluateTask(task, result)).toBe(true)
     const record = await saveFinishedTest('checkpoint', [task], [{ taskId: task.id, attempt: attemptForTask(task, result, neverSynced, at, 'voice'), passed: true }], at, 'voice')
@@ -2029,7 +2190,7 @@ describe('a song that sits too high', () => {
     expect(await nudgeOf('sing-hot-cross-buns')).toBe(-2)
   })
 
-  it('is left where it is written for a singer whose range is not known: there is no key to choose yet', async () => {
+  it('is not moved for a singer whose range was never saved: a key is only ever chosen against a stored range', async () => {
     await startFirstSteps({ experience: 'played', dailyMinutes: 20 }, at, 'voice')
     expect((await loadVoiceProfile()).range).toBeUndefined()
     const song = await vocalSongRecord('sing-hot-cross-buns')

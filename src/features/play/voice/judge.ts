@@ -14,14 +14,23 @@
  */
 import type { VoiceChart, VoiceJudge } from '../../../chart/types'
 import { midiToFreq } from '../../../music/pitch'
+import { GOOD_HIT_WEIGHT } from '../../../training/constants'
 
 /**
  * How far a voice may move from one detector frame to the next, in cents, as it was measured: with
  * frames of 512 samples at 44.1 kHz, 86 of them a second. The rule itself is a pace
  * (`VOICE.steadyRate`), worked out from these two, so that the number is written down once.
+ *
+ * The measurement, at 44.1 kHz, from one frame to the next (11.6 ms): the click's kick drum falls 46
+ * to 276 cents; a singer moves at most 12, with a vibrato of 80 cents at 7 a second 42, of 100 cents
+ * 56. The line between them was drawn at 60 cents a frame. Nothing reads this number frame by frame:
+ * as cents a frame it meant something else at every sample rate (see `VOICE.steadyRate`).
  */
 const STEADY_STEP = 60
 const STEADY_STEP_FRAMES_A_SECOND = 44100 / 512
+
+/** Points for a note that was perfect. A good is worth the share of it the Coach counts a good as (see `VOICE.goodPoints`). */
+const PERFECT_POINTS = 100
 
 export const VOICE = {
   /**
@@ -108,19 +117,13 @@ export const VOICE = {
    * "a voice" for 0.08 s on every strong beat: under quick notes a silent run was heard during 4 notes
    * in 18 and saved as a run with nothing right, instead of "could not hear you".
    *
-   * Measured at 44.1 kHz, from one frame to the next (11.6 ms): the kick falls 46 to 276 cents; the
-   * singer moves at most 12, with a vibrato of 80 cents at 7 a second 42, of 100 cents 56. The line
-   * between them was drawn at 60 cents a frame. This is that measurement, kept as the number the rule
-   * comes from; nothing reads it frame by frame any more ...
-   */
-  steadyStep: STEADY_STEP,
-  /**
-   * ... because it is this many cents a second (5168), and that is the rule: a frame may lie this far
-   * from the one before it for every second between the two. As a number of cents a frame it meant
-   * something else at every sample rate. At 16 kHz a frame is 32 ms, and a vibrato of 80 cents at 6 a
-   * second moves 91 cents in that time: more than half of its frames were thrown away and the short
-   * notes of an echo were lost (Coach accuracy 0.84; 0.89 at 24 kHz). And where frames are shorter
-   * than at 44.1 kHz a drum falls less from one to the next, and passed.
+   * The rule is a pace, this many cents a second (5168; where the number comes from is at
+   * `STEADY_STEP`): a frame may lie this far from the one before it for every second between the two
+   * (`heldFrom` in voiceEar.ts). As a number of cents a frame it meant something else at every sample
+   * rate. At 16 kHz a frame is 32 ms, and a vibrato of 80 cents at 6 a second moves 91 cents in that
+   * time: more than half of its frames were thrown away and the short notes of an echo were lost
+   * (Coach accuracy 0.84; 0.89 at 24 kHz). And where frames are shorter than at 44.1 kHz a drum falls
+   * less from one to the next, and passed.
    *
    * What this cannot mend: at 16 kHz the detector's window is 128 ms long, most of one swing of a
    * vibrato, and what it reports of a low voice (A2) swinging 80 cents is blurred. Such a singer comes
@@ -132,6 +135,27 @@ export const VOICE = {
    * or 2 at 60 cents a frame): Coach accuracy 0.18, far from a pass. From 24 kHz up it is none.
    */
   steadyRate: STEADY_STEP * STEADY_STEP_FRAMES_A_SECOND,
+  /**
+   * The dot on screen is a pitch that has been held, by that pace, for this long (`ShownVoice` in
+   * voiceEar.ts). Every frame clear and loud enough used to be drawn, and the kick drum is both: with
+   * nobody singing the dot flashed at the edge of the lanes on beats 1 and 3, for up to 0.15 s each
+   * time (in a low voice's lanes 106 to 446 frames of it in a silent song, at 44.1 and 48 kHz through
+   * the phone model; 33 to 187 in a high voice's).
+   *
+   * The scorer's rule alone (the frame before is held) is not enough for the screen. The kick is
+   * "held" for a frame here and there, which comes to nothing in a score and is a flash on screen: 3
+   * to 37 such frames in a silent song. Held for 0.02 s still left up to 5. At 0.03 s there is none,
+   * in four songs, a low and a high voice's lanes, at 16, 24, 44.1 and 48 kHz. A singer in tune keeps
+   * 92 to 96 % of the frames that were drawn before: the dot comes in 35 ms after the voice does on a
+   * phone's own microphone, two pictures of the screen, and 32 to 43 ms through a headset.
+   *
+   * What this does not promise: the last of the kick, as it dies away, holds its pitch for a moment,
+   * and the louder the speaker is in the microphone the longer that moment is. At three times the
+   * level of the phone model it is up to 0.05 s, and one picture of the dot got through about once
+   * in a silent song (29 and 46 times in 40 songs, at 44.1 and 48 kHz). A longer wait would keep
+   * those out and take the dot from a singer for that much longer at every note they jump to.
+   */
+  shownAfter: 0.03,
   /** A note under this long is a quick note: a hit needs `shortInTune` seconds in tune, whatever the share. */
   shortNote: 0.25,
   shortInTune: 0.08,
@@ -184,9 +208,14 @@ export const VOICE = {
   slideSeconds: 0.06,
   /** "The key sits too high" looks at the notes within this many semitones of the top of the piece. */
   topSemitones: 3,
-  /** A good is worth what the Coach counts it as, so the best run on the song page is the one the Coach ranks first. */
-  perfectPoints: 100,
-  goodPoints: 80,
+  /**
+   * A good is worth what the Coach counts it as (`GOOD_HIT_WEIGHT`), so the best run on the song page
+   * is the one the Coach ranks first. Worked out from the Coach's number, not written beside it: with
+   * the two apart, 13 goods (1040 points) were kept as the best run over 10 perfects and 3 misses
+   * (1000), which the Coach ranks the other way round.
+   */
+  perfectPoints: PERFECT_POINTS,
+  goodPoints: Math.round(GOOD_HIT_WEIGHT * PERFECT_POINTS),
 } as const
 
 /** Seconds from the pitch a frame reports to the frame's time stamp. */
@@ -249,10 +278,10 @@ export function voiceScore(perfects: number, goods: number): number {
  * (a low voice sings a high tune an octave down, and may be flat on top of that), inside what a voice
  * can do. The narrow range is what keeps the detector off the click and off octave errors.
  *
- * The lanes are where the app's own notes are, at `VOICE.a4`. The second argument is from before that
- * was settled and is best left out: handing over the guitar's reference pitch moves the range away
- * from the notes by up to 40 cents.
+ * The lanes are where the app's own notes are, at `VOICE.a4`, and so is the range: it takes no
+ * reference pitch. (It once did. Handed the guitar's setting, the range moved away from the notes by
+ * up to 40 cents.)
  */
-export function voiceDetector(voice: Pick<VoiceChart, 'low' | 'high'>, a4: number = VOICE.a4): { minFreq: number; maxFreq: number; threshold: number } {
-  return { minFreq: Math.max(60, midiToFreq(voice.low - 14, a4)), maxFreq: Math.min(1200, midiToFreq(voice.high + 14, a4)), threshold: 0.9 }
+export function voiceDetector(voice: Pick<VoiceChart, 'low' | 'high'>): { minFreq: number; maxFreq: number; threshold: number } {
+  return { minFreq: Math.max(60, midiToFreq(voice.low - 14, VOICE.a4)), maxFreq: Math.min(1200, midiToFreq(voice.high + 14, VOICE.a4)), threshold: 0.9 }
 }
