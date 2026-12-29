@@ -14,11 +14,15 @@ import { initialiseCourse, patchLessonProgress } from '../../lessons/store'
 import type { Lesson } from '../../lessons/types'
 import { DEFAULT_RANGES, type RangeEdges } from '../../music/keys'
 import { instrumentOfLessonId } from '../../training/instruments'
+import type { VoiceRange } from '../../training/types'
 import { useProfile } from '../../training/useTraining'
 import { builtInSong } from '../../songs'
 import { GuidedTuner } from '../tuner/GuidedTuner'
 import { NoteMatch } from '../voice/NoteMatch'
+import { EasyNotes } from '../voice/PitchLadder'
 import { RangeFinder } from '../voice/RangeFinder'
+import { RANGE_COPY, knownLine } from '../voice/rangeFinder'
+import { SING_COPY } from '../sing/singPage'
 import {
   COMES_LATER,
   courseGate,
@@ -27,7 +31,10 @@ import {
   lessonSteps,
   markQueue,
   mistakesHeading,
+  offersNotNow,
   ownProfile,
+  rangeStepAfter,
+  rangeStepOpens,
   resumeOffer,
   songsToSing,
   stepAfter,
@@ -157,22 +164,51 @@ function TuneStep({ onDone }: { onDone: () => void }) {
 }
 
 /**
- * The tool of a singing lesson, where a guitar lesson has its tuner: the range finder or "meet the
+ * The easy notes step of a singing lesson. A singer who has easy notes (every singer who comes from
+ * the set-up does) is shown them, with "Keep these" first and "Find them again" second: the finder's
+ * intro, with its slides down to the croak and up to tight, is not put in front of a beginner twice
+ * within minutes. Only a singer with no easy notes opens on the finder.
+ *
+ * The view is decided once, when the step opens, and then moves only on the singer's taps (the trap is
+ * told at `rangeStepOpens`). `easyNotes` is read live, so "A bit lower" and "A bit higher" show at once.
+ */
+function EasyNotesStep({ easyNotes, onDone }: { easyNotes: VoiceRange | undefined; onDone: () => void }) {
+  const [view, setView] = useState(() => rangeStepOpens(easyNotes !== undefined))
+  if (view === 'notes' && easyNotes) {
+    return (
+      <Card className="py-6">
+        <div data-testid="lesson-easy-notes">
+          <EasyNotes range={easyNotes}>
+            <p className="max-w-sm text-sm text-muted" data-testid="lesson-notes-line">
+              {knownLine(easyNotes)}
+            </p>
+            <Button variant="primary" size="lg" onClick={onDone} data-testid="lesson-notes-keep">
+              {RANGE_COPY.result.keepThese}
+            </Button>
+            <Button onClick={() => setView(rangeStepAfter(view, 'find-again'))} data-testid="lesson-notes-again">
+              {RANGE_COPY.result.again}
+            </Button>
+          </EasyNotes>
+        </div>
+      </Card>
+    )
+  }
+  // "Not now" is only offered in a finder the singer asked for, and leads back to their notes. A singer
+  // without any has no way round it: the practice rounds and the songs after this lesson would have
+  // nothing of the singer's own to be placed in, and the closing line ("the app knows which notes are
+  // easy for you") would not be true. Picking a starting point is always on offer in the finder itself.
+  return <RangeFinder onDone={onDone} onSkip={offersNotNow(view) ? () => setView(rangeStepAfter(view, 'not-now')) : undefined} />
+}
+
+/**
+ * The tool of a singing lesson, where a guitar lesson has its tuner: the easy notes or "meet the
  * note". Each brings its own heading and card. Nothing in a tool is scored, so leaving it either way
  * moves the lesson on, as with the tuner.
  */
-function ToolStep({ tool, hasRange, onDone }: { tool: 'range' | 'match'; hasRange: boolean; onDone: () => void }) {
+function ToolStep({ tool, easyNotes, onDone }: { tool: 'range' | 'match'; easyNotes: VoiceRange | undefined; onDone: () => void }) {
   return (
     <div data-testid="lesson-tool" data-tool={tool}>
-      {tool === 'range' ? (
-        // "Not now" leaves without easy notes, so it is only offered to a singer who already has some.
-        // Without any, the practice rounds and the songs after this lesson would have nothing of the
-        // singer's own to be placed in, and the closing line ("the app knows which notes are easy for
-        // you") would not be true. Picking a starting point is always on offer in the finder itself.
-        <RangeFinder onDone={onDone} onSkip={hasRange ? onDone : undefined} />
-      ) : (
-        <NoteMatch onDone={onDone} onSkip={onDone} />
-      )}
+      {tool === 'range' ? <EasyNotesStep easyNotes={easyNotes} onDone={onDone} /> : <NoteMatch onDone={onDone} onSkip={onDone} />}
     </div>
   )
 }
@@ -227,6 +263,10 @@ function DoneStep({ lesson, played, range, marksStored }: { lesson: Lesson; play
               ))}
             </ul>
             <p className="mt-2 text-sm text-muted">{COMES_LATER.why(later.length)}</p>
+            {/* The line names the My voice page as the way to these songs, so the way is one tap from here. */}
+            <Link to="/range" className="mt-1 inline-block text-sm text-accent underline" data-testid="lesson-songs-later-my-voice">
+              {SING_COPY.myVoice}
+            </Link>
           </div>
         </Card>
       )}
@@ -355,7 +395,7 @@ function LessonFlow({ lessonId }: { lessonId: string | undefined }) {
     <Frame lesson={lesson} steps={steps} current={step}>
       {step === 'learn' && <LearnStep key={lesson.id} lesson={lesson} onDone={markLearnt} />}
       {step === 'tune' && <TuneStep onDone={middleDone('tune')} />}
-      {step === 'tool' && (tool === 'range' || tool === 'match') && <ToolStep tool={tool} hasRange={!!profile?.voice?.range} onDone={middleDone('tool')} />}
+      {step === 'tool' && (tool === 'range' || tool === 'match') && <ToolStep tool={tool} easyNotes={profile?.voice?.range} onDone={middleDone('tool')} />}
       {step === 'done' && <DoneStep lesson={lesson} played={!!progress.playDone} range={range} marksStored={marks.settled} />}
     </Frame>
   )

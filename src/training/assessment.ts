@@ -1,5 +1,6 @@
 import {
   CALIBRATION_MAX_AGE_DAYS,
+  CEILING_MIN_ACCURACY,
   CHECKPOINT_MIN_DAYS,
   CHECKPOINT_MIN_SESSIONS,
   GOOD_HIT_WEIGHT,
@@ -592,7 +593,14 @@ export function applyTestResults(
       if (!(id in before)) before[id] = current.rating
       // A test task measures, it is not practice: the rating moves, but the count of practice rounds stays,
       // so a skill met only in a check is still new to the learner when the next days are planned.
-      nextSkills[id] = { ...applyAttempt(current, res.attempt, def), attempts: current.attempts, lastTestedAt: now }
+      const rated = applyAttempt(current, res.attempt, def)
+      // A check that was passed never lowers the tempo practice starts from. The check is rated by its
+      // one run, and one run under the mark that holds a tempo (CEILING_MIN_ACCURACY) reads as "eight
+      // tenths of what was asked". A sung check passes from 80 %: between the two marks the check went
+      // well and the next exercise was a fifth slower. Such a pass leaves the tempo as practice left
+      // it, "none yet" included. On the guitar a pass is at the higher mark already, so nothing changes.
+      const held = res.passed && res.attempt.accuracy < CEILING_MIN_ACCURACY ? { tempoCeiling: current.tempoCeiling } : {}
+      nextSkills[id] = { ...rated, ...held, attempts: current.attempts, lastTestedAt: now }
       if (!res.passed && !failedSkills.includes(id)) failedSkills.push(id)
     }
   }

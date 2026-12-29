@@ -170,12 +170,24 @@ describe('VoiceBuilder', () => {
       lineStarts: [2, 5],
       hideAnswers: true,
       glide: true,
+      // Hidden notes are sung from memory: the chart says that no guide voice may sing them along.
+      unaided: true,
     })
     // Nothing is switched on that was not asked for.
     const plain = new VoiceBuilder({ bpm: 120 }).note(0, 1, 62).build(judge, HIGHER)
     expect('hideAnswers' in plain.voice!).toBe(false)
     expect('glide' in plain.voice!).toBe(false)
+    expect('unaided' in plain.voice!).toBe(false)
     expect(plain.voice!.tonic).toBe(62)
+  })
+
+  it('says so when the notes are the singer’s alone, and says nothing of it otherwise', () => {
+    const written = () => new VoiceBuilder({ bpm: 60 }).cue(0, 2, 52).note(4, 2, 52)
+    expect(written().build(judge, LOWER, { unaided: true }).voice!.unaided).toBe(true)
+    // Notes that stay hidden until they are sung are sung from memory: a guide voice would give them away.
+    expect(written().build(judge, LOWER, { hideAnswers: true }).voice).toMatchObject({ hideAnswers: true, unaided: true })
+    // Every other chart is written as it always was, without the field.
+    for (const extras of [{}, { unaided: false }, { glide: true }, { tonic: 52 }]) expect('unaided' in written().build(judge, LOWER, extras).voice!, JSON.stringify(extras)).toBe(false)
   })
 
   it('starts a new line after two beats without singing, and not after less', () => {
@@ -1252,6 +1264,58 @@ describe('the sound of a sung exercise', () => {
       // And every call is there to be heard.
       for (const cue of cuesOf(ex)) expect(apart(ex.backing!, click, cue.time, endOf(cue)), `${c.name}: the call at ${cue.time.toFixed(2)} s`).toBeGreaterThan(0.05)
     }
+  })
+
+  describe('from memory, and on your own', () => {
+    /** The two skills whose point is that nobody sings the notes with the singer. */
+    const UNAIDED = ['voice.pitch.echo', 'voice.pitch.alone']
+    const unaidedCases = CASES.filter((c) => UNAIDED.includes(c.skill.id))
+
+    it('marks the tunes sung back from memory and the scale sung on one’s own, and no other exercise', () => {
+      expect(unaidedCases.length).toBeGreaterThan(0)
+      for (const c of CASES) expect(build(c.skill, WIDE, stepOver(c)).chart.voice!.unaided === true, c.name).toBe(UNAIDED.includes(c.skill.id))
+      // In every range and on every day: the mark belongs to the exercise, not to one build of it.
+      for (const range of [LOWER, HIGHER]) {
+        for (const c of casesFor(range)) for (const seed of [0, 3]) expect(build(c.skill, range, { ...stepOver(c), seed }).chart.voice!.unaided === true, c.name).toBe(UNAIDED.includes(c.skill.id))
+      }
+    })
+
+    it('has no guide made for it, whoever asks: with headphones on the singer’s notes stay the singer’s', () => {
+      for (const c of CASES) {
+        const ex = build(c.skill, WIDE, stepOver(c))
+        const own = UNAIDED.includes(c.skill.id)
+        expect(renderExerciseBacking(ex).wantsGuide, c.name).toBe(!own)
+        expect(renderExerciseBacking(ex, { guide: true }).wantsGuide, c.name).toBe(!own)
+        // A caller that wants none gets none, as before.
+        expect(renderExerciseBacking(ex, { guide: false }).wantsGuide, c.name).toBe(false)
+      }
+    })
+
+    it('never has its answers sung by the app, even where a guide is rendered all the same', async () => {
+      for (const c of unaidedCases) {
+        const r = renderExerciseBacking(build(c.skill, WIDE, { ...stepOver(c), bars: 4 }))
+        const guide = await renderExerciseGuide(r)
+        expect(guide, c.name).toHaveLength(r.backing!.length)
+        // The scored track and nothing more: the click and the app’s own turns.
+        expect(apart(guide, r.backing!, 0, r.chart.duration), c.name).toBe(0)
+      }
+      // "Match a note" is not about memory: its guide still sings each note with the singer.
+      const match = renderExerciseBacking(build(skillOf('voice.pitch.match'), WIDE, { step: 0, bars: 4 }))
+      expect(match.wantsGuide).toBe(true)
+      const sungAlong = await renderExerciseGuide(match)
+      const first = match.chart.notes[0]
+      expect(apart(sungAlong, match.backing!, first.time, endOf(first))).toBeGreaterThan(0.05)
+    })
+
+    it('is the only kind of exercise whose words say that the singer has the click alone or notes that are hidden', () => {
+      // Words that are untrue the moment a guide voice sings along: they may only stand on a chart that has none.
+      const alone = /only the click|show up once you have sung|from memory|on your own/i
+      const saying = CASES.filter((c) => alone.test(build(c.skill, WIDE, stepOver(c)).instructions))
+      expect(saying.length).toBeGreaterThan(0)
+      for (const c of saying) expect(build(c.skill, WIDE, stepOver(c)).chart.voice!.unaided, c.name).toBe(true)
+      // And every exercise without a guide says one of them: the singer is told what to expect.
+      for (const c of unaidedCases) expect(build(c.skill, WIDE, stepOver(c)).instructions, c.name).toMatch(alone)
+    })
   })
 
   it('leaves a guitar exercise as it was: its click alone, and the part on the guitar for listening', () => {

@@ -204,17 +204,35 @@ export interface ShellPlace {
 }
 
 /**
+ * A page's address as the shell compares it. The router does not mind capital letters or a slash at
+ * the end: it shows "My voice" for '/RANGE' and for '/range/'. Whatever the shell decides by the
+ * address (the door to the singing set-up, where the switch stands) has to read it the same way, or a
+ * typed address opens a page without its door.
+ */
+export function shellPath(pathname: string): string {
+  return pathname.toLowerCase().replace(/\/+$/, '') || '/'
+}
+
+/** The pages that show the instrument switch above them on a phone: the ones that list what an instrument has. */
+const SWITCH_PAGES = ['/', '/songs', '/progress', '/lessons']
+
+/** Whether the switch "Guitar | Singing" stands above this page on a phone. */
+export function showsSwitchAbove(pathname: string): boolean {
+  return SWITCH_PAGES.includes(shellPath(pathname))
+}
+
+/**
  * Whether a page of the shell is about the singer: every page while the singing side is showing, and
  * "My voice" whichever side is showing. Never while the singing side is switched off.
  */
 export function forTheSinger(at: ShellPlace): boolean {
-  return at.voiceOn && (at.instrument === 'voice' || at.pathname === '/range' || at.pathname.startsWith('/range/'))
+  return at.voiceOn && (at.instrument === 'voice' || shellPath(at.pathname) === '/range')
 }
 
 /**
- * The shell's rule for a singer who has not been through the set-up (docs/SINGING.md §12.21): every
- * page of the shell sends them there. That also covers the device whose singing data was reset or
- * replaced by a backup while the switch still says "Singing".
+ * The shell's rule for a singer who has not been through the set-up (docs/SINGING.md section 2,
+ * "Switch and routes"): every page of the shell sends them there. That also covers the device whose
+ * singing data was reset or replaced by a backup while the switch still says "Singing".
  *
  * `singer` is the singing profile, undefined while it is still being read. It is asked what the singer
  * answered in the set-up, never whether it exists: the range finder stores the easy notes on it before
@@ -228,6 +246,63 @@ export function setUpDoor(at: ShellPlace, singer: Pick<Profile, 'experience' | '
   if (!forTheSinger(at)) return 'open'
   if (!singer) return 'wait'
   return voiceIsSetUp(singer) ? 'open' : 'set-up'
+}
+
+/**
+ * How long a line left for the singing set-up waits for it. The shell sends the learner there within
+ * milliseconds of the singer going; a set-up opened later than this opened for another reason.
+ */
+export const SET_UP_NOTICE_MS = 10_000
+
+let notice: { text: string; until: number } | null = null
+
+/** The set-up screens that are up and waiting for a line (`takeSetUpNotice`). */
+const waiting = new Set<() => void>()
+
+/**
+ * Leaves a line for the first screen of the singing set-up to say. For the screen that has just taken
+ * the singer away while the singing side is showing (a reset of singing, an import without a singer):
+ * the shell's door replaces that screen at once, and the line it wanted to show ("Singing training data
+ * reset.") with it. Kept here, in memory, and not in the address or the router's state: the door goes
+ * to the set-up with a navigation of its own, which would carry neither.
+ *
+ * A set-up that is already up is told at once. The trap: the door does not wait for whoever leaves the
+ * line. It opens the set-up as soon as the singer is gone, and an import is still at work then.
+ */
+export function leaveSetUpNotice(text: string, now = Date.now()): void {
+  notice = { text, until: now + SET_UP_NOTICE_MS }
+  for (const tell of [...waiting]) tell()
+}
+
+/**
+ * The line that is waiting for the singing set-up, if it opens in time. Reading does not take the line:
+ * a screen is drawn more than once before it is up. The set-up takes it once it is (`takeSetUpNotice`).
+ */
+export function setUpNotice(now = Date.now()): string | null {
+  return notice && now <= notice.until ? notice.text : null
+}
+
+/** The line was shown, or is no longer wanted: it is said once. */
+export function clearSetUpNotice(): void {
+  notice = null
+}
+
+/**
+ * For the first screen of the singing set-up, once it is up: hands the line that is waiting to `show`
+ * and takes it, and does the same with a line that is left while the screen stays up. The door and the
+ * line do not come in a fixed order (see `leaveSetUpNotice`), so the screen has to take either.
+ * Returns the way to stop listening, for when the screen closes.
+ */
+export function takeSetUpNotice(show: (text: string) => void): () => void {
+  const take = () => {
+    const text = setUpNotice()
+    if (text === null) return
+    clearSetUpNotice()
+    show(text)
+  }
+  take()
+  waiting.add(take)
+  return () => void waiting.delete(take)
 }
 
 /** Everything the singing set-up says that the guitar set-up does not. Kept here so one test can read every word. */

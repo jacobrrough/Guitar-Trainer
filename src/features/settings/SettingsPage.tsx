@@ -14,7 +14,7 @@ import { loadVoiceProfile } from '../../training/voiceProfile'
 import { EasyNotes } from '../voice/PitchLadder'
 import { CalibrationDialog } from './CalibrationDialog'
 import { DataSection } from './DataSection'
-import { SINGING_CARD } from './dataSection'
+import { SINGING_CARD, SOUND_CARD } from './dataSection'
 
 const SENSITIVITY = [
   { value: 0.9, label: 'Clean tone (strict)' },
@@ -137,6 +137,7 @@ function SingingCard() {
 
 export function SettingsPage() {
   const settings = useSettings()
+  const voiceOn = voiceEnabled()
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [permission, setPermission] = useState<'unknown' | 'granted' | 'denied'>('unknown')
   const [params, setParams] = useSearchParams()
@@ -194,8 +195,14 @@ export function SettingsPage() {
             Turn this on if the sound comes out of your phone or computer speaker. It stops the microphone from mistaking the song for your playing.
             Headphones still score best.
           </p>
+          {/* Once somebody can sing, the card says whose switch this is: the Singing card under it gives a singer another remedy. */}
+          {voiceOn && (
+            <p className="mt-2 text-xs text-muted" data-testid="sound-whose">
+              {SOUND_CARD.whose}
+            </p>
+          )}
         </Card>
-        {voiceEnabled() && <SingingCard />}
+        {voiceOn && <SingingCard />}
         <Card>
           <h2 className="mb-3 font-semibold">Microphone</h2>
           <Field label="Input device" hint="Audio interface or microphone. Grant access once to see device names.">

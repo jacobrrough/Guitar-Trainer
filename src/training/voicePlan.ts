@@ -5,11 +5,11 @@
  * Everything here is pure. coach.ts reads and writes the database; this file only decides, so each
  * rule can be read, and broken in a test, without one.
  */
-import { VOICE_LEVELS, songKey, type VocalSong } from '../songs/vocal'
+import { songKey, type VocalSong } from '../songs/vocal'
 import { isTestDue, type CheckCopy, type CheckpointOptions } from './assessment'
-import { UNLOCK_RATING, VOICE_TEST_PASS } from './constants'
+import { PLACEMENT_PASS_MIN_RATING, VOICE_TEST_PASS } from './constants'
 import { newSkillState, stepWithin } from './learner'
-import { VOICE_PLANNER_COPY, maxStepFor, type PlannerInput, type SessionTemplate } from './planner'
+import { VOICE_PLANNER_COPY, maxStepFor, sungLevelName, type PlannerInput, type SessionTemplate } from './planner'
 import type { Attempt, AttemptResult, InstrumentId, Milestone, MilestoneType, Prefs, Profile, SessionPlan, SkillState, SongItemState, SongSummary, VoiceProfile, VoiceRange } from './types'
 import { VOICE_SKILLS } from './voiceSkills'
 
@@ -28,18 +28,31 @@ export const VOICE_TEMPLATES: Record<Prefs['dailyMinutes'], SessionTemplate> = {
   45: { warmup: 3, focus: 7, second: 5, song: 10, review: 5 },
 }
 
-/** The shortest day there is for a voice: after a tired day, and when a quick session is asked for. */
+/** The shortest usual day there is for a voice: what a quick session gets, and the daily time a gentle day is planned under. */
 export const VOICE_SHORTEST_DAY: Prefs['dailyMinutes'] = 10
+
+/**
+ * The day of "My voice is tired" and the day after it: a warm-up, one exercise and one song, about
+ * half of the shortest usual day. It has a template of its own because it used to borrow the
+ * ten-minute one, and for a singer on ten minutes a day (where the set-up starts everyone) "a short,
+ * gentle day" was the usual plan, block for block.
+ */
+export const VOICE_GENTLE_TEMPLATE: SessionTemplate = { warmup: 2, focus: 2, second: 0, song: 2, review: 0 }
+/** The gentle day is the same whatever the singer's daily time. */
+const VOICE_GENTLE_TEMPLATES: Record<Prefs['dailyMinutes'], SessionTemplate> = { 10: VOICE_GENTLE_TEMPLATE, 20: VOICE_GENTLE_TEMPLATE, 30: VOICE_GENTLE_TEMPLATE, 45: VOICE_GENTLE_TEMPLATE }
 
 /** A song is sung at its own speed and no other: slowed down, its lines outlast the breath. */
 export const VOICE_SONG_SPEEDS = [1]
 
-/** The longest a sung round is written out, in bars: a voice needs its rests. */
+/**
+ * How long a sung round is written out, in bars. No longer: a voice needs its rests. And no shorter:
+ * four bars of a long held note are one note, and one note is no sample of anything.
+ */
 export const VOICE_ROUND_BARS = 8
 
 /** The options of `planSession` that a voice sets. Everything else is planned as for any instrument. */
-export type VoicePlanOptions = Required<Pick<PlannerInput, 'idPrefix' | 'warmupCategories' | 'maxBars' | 'templates' | 'songSpeeds' | 'copy' | 'sameDrillBy' | 'loopWeakBars' | 'maxSteps'>> &
-  Pick<PlannerInput, 'excludeCategories'>
+export type VoicePlanOptions = Required<Pick<PlannerInput, 'idPrefix' | 'warmupCategories' | 'maxBars' | 'minBars' | 'templates' | 'songSpeeds' | 'copy' | 'sameDrillBy' | 'loopWeakBars' | 'finishedTakeTurns' | 'maxSteps'>> &
+  Pick<PlannerInput, 'excludeCategories' | 'stepsEasier'>
 
 /**
  * How far up each ladder this voice can go: a small range does not hold a slide to the octave or a
@@ -58,23 +71,29 @@ export function isGentleDay(daysSinceTired: number | undefined): boolean {
 }
 
 /**
- * What the planner is told for a voice (docs/SINGING.md §6, the table of planner options, and §12.12,
- * §12.13, §12.16). A gentle day leaves out the skills that go higher and lower.
+ * What the planner is told for a voice (docs/SINGING.md §6, the table of planner options). A gentle
+ * day is shorter than any usual day (its own template), leaves out the skills that go higher and
+ * lower, and starts every exercise on a ladder one step under the step reached, as a day back after a
+ * break does: a shorter hold, a wider band. A tempo is left alone: sung slower, a line lasts longer.
  */
 export function voicePlanOptions(range: Pick<VoiceRange, 'low' | 'high'> | undefined, gentle = false): VoicePlanOptions {
   return {
     idPrefix: VOICE_BLOCK_PREFIX,
     warmupCategories: ['pitch', 'range'],
     maxBars: VOICE_ROUND_BARS,
-    templates: VOICE_TEMPLATES,
+    minBars: VOICE_ROUND_BARS,
+    templates: gentle ? VOICE_GENTLE_TEMPLATES : VOICE_TEMPLATES,
     songSpeeds: VOICE_SONG_SPEEDS,
     copy: VOICE_PLANNER_COPY,
     // Twelve skills share four generators: another skill is another exercise.
     sameDrillBy: 'skill',
     // No loop of single bars: a bar is not a breath. The song page loops a whole line instead.
     loopWeakBars: false,
+    // One skill left to finish is not the main exercise every day: a finished one takes every third day.
+    // The last step of a long hold can stay unfinished for weeks, and it was sung twenty days running.
+    finishedTakeTurns: true,
     maxSteps: voiceMaxSteps(range),
-    ...(gentle ? { excludeCategories: ['range' as const] } : {}),
+    ...(gentle ? { excludeCategories: ['range' as const], stepsEasier: 1 } : {}),
   }
 }
 
@@ -110,15 +129,6 @@ export function voiceIsSetUp(profile: Pick<Profile, 'experience' | 'placementDon
 export function voiceCheckDue(profile: Profile, now: number, gentle = false): 'checkpoint' | null {
   if (gentle || !profile.placementDoneAt) return null
   return isTestDue({ ...profile, lastMonthlyAt: now }, now, 0) === 'checkpoint' ? 'checkpoint' : null
-}
-
-/**
- * The name of a level of a song to sing, as the song page gives it ("Whole tune"); undefined for a
- * number that is no level. Read from the levels themselves, so a level renamed there is renamed in
- * every word of a check, and there is no second list to keep in step.
- */
-function sungLevelName(level: number): string | undefined {
-  return Number.isInteger(level) ? VOICE_LEVELS[level]?.name : undefined
 }
 
 /**
@@ -180,14 +190,45 @@ export function coachOffersSong(song: VocalSong, voice: VoiceProfile, ratingOf: 
   return (song.needs ?? []).every((id) => ratingOf(id) >= SONG_NEEDS_RATING)
 }
 
-/** This many missed top notes in one run say the song sits too high... */
+/** At least this many top notes of one run came out low... */
 export const KEY_TOO_HIGH_TOP_MISSES = 2
-/** ...and this many such runs in a row move it down. */
+/**
+ * ...and the share of the top notes that came out low is at least this far above the share of the
+ * notes under them that were missed: clearly the top, not the whole tune.
+ */
+export const KEY_TOO_HIGH_MARGIN = 0.25
+/** This many such runs in a row move the song down. */
 export const KEY_TOO_HIGH_RUNS = 2
 
-/** A run whose top notes came out low or not at all: the sign that the key is too high, not the level too hard. */
+/** A count the tracker reported: a whole number from 0 up. Anything else is no count. */
+const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+
+/**
+ * A run that says the key is too high, not the level too hard: the top notes came out low while the
+ * notes under them did not go the same way. The tracker reports, beside the top notes sung low
+ * (`topMissed`), how many notes lay in the top three semitones (`topTotal`), how many under them
+ * (`restTotal`), and how many of those were missed for any reason (`restMissed`). All of this must hold:
+ * - at least two top notes came out low;
+ * - the tune has a rest to compare with: the top is not most of its notes. Ten of the seventeen notes
+ *   of Hot Cross Buns lie in the top three semitones, so two flat notes anywhere in it used to read
+ *   as "sat high";
+ * - most of the notes under the top counted. A run that was flat, unheard or lost everywhere has its
+ *   top notes missed too: that is a hard level, and the level rule answers it;
+ * - the top went low clearly more often than the rest was missed (KEY_TOO_HIGH_MARGIN).
+ *
+ * A run stored before the tracker reported the last three numbers has nothing to compare its top
+ * with. It is never read as "too high": moving a song down for it would be a guess.
+ */
 export function satHigh(run: Pick<AttemptResult, 'voice'>): boolean {
-  return (run.voice?.topMissed ?? 0) >= KEY_TOO_HIGH_TOP_MISSES
+  const { topMissed, topTotal, restTotal, restMissed } = run.voice ?? {}
+  if (!isCount(topMissed) || !isCount(topTotal) || !isCount(restTotal) || !isCount(restMissed)) return false
+  if (topMissed < KEY_TOO_HIGH_TOP_MISSES || topTotal === 0 || restTotal === 0) return false
+  if (topTotal > restTotal) return false
+  if (restMissed * 2 >= restTotal) return false
+  // "The top share is at least the margin above the rest's share", multiplied out by both counts so
+  // that whole numbers are compared. As two divisions the sides are a digit apart for runs that are
+  // exactly on the margin (2 of 3 low at the top, 5 of 12 missed under it), and those read as not high.
+  return topMissed * restTotal - restMissed * topTotal >= KEY_TOO_HIGH_MARGIN * topTotal * restTotal
 }
 
 /**
@@ -262,10 +303,15 @@ export const VOICE_FIRST_SKILL_ID = 'voice.pitch.match'
 const VOICE_START_STEP = 1
 
 /**
- * "Match a note" for a singer who has sung before, or who leaves the first-steps course: at the unlock
- * line, on its second step. With it the skills of the next tier are open on the first day; without it
- * such a singer would have to earn their way up from the three closest notes.
+ * "Match a note" for a singer who has sung before, or who leaves the first-steps course: above the
+ * unlock line, on its second step. With it the skills of the next tier are open on the first day;
+ * without it such a singer would have to earn their way up from the three closest notes.
  * What was already earned is kept: a rating or a step above the starting point, and the rounds sung.
+ *
+ * The rating is the one a passed starting check gives on the guitar (PLACEMENT_PASS_MIN_RATING), with
+ * room above the line. It used to be the line itself, and one warm-up round with a note missed closed
+ * everything the set-up had just opened. A rough round on the first two steps cannot take it back
+ * either: it is above what those steps lead to (`stepRatingDelta` in learner.ts).
  */
 export function seededFirstSkill(existing: SkillState | undefined, range: Pick<VoiceRange, 'low' | 'high'> | undefined, now: number): SkillState {
   const skill = VOICE_SKILLS.find((s) => s.id === VOICE_FIRST_SKILL_ID)
@@ -273,7 +319,7 @@ export function seededFirstSkill(existing: SkillState | undefined, range: Pick<V
   const last = (skill.steps?.length ?? 1) - 1
   const start = Math.min(VOICE_START_STEP, maxStepFor(skill, range))
   const state = existing ?? newSkillState(VOICE_FIRST_SKILL_ID, 0, now)
-  return { ...state, rating: Math.max(state.rating, UNLOCK_RATING), step: Math.max(stepWithin(state.step, last, 0), start) }
+  return { ...state, rating: Math.max(state.rating, PLACEMENT_PASS_MIN_RATING), step: Math.max(stepWithin(state.step, last, 0), start) }
 }
 
 /** Milestones whose key names neither a skill nor a song: the two instruments would share one key, and a key is stored once. */

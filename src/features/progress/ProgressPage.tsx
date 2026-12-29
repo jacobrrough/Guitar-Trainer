@@ -6,12 +6,12 @@ import { useSettings } from '../../app/settings'
 import { Badge, Button, Card, PageHeader } from '../../components/ui'
 import { updatePrefs } from '../../training/coach'
 import { activeInstrument, courseFor, skillsFor } from '../../training/instruments'
-import { exportTrainingData, resetTrainingData } from '../../training/store'
+import { exportTrainingData } from '../../training/store'
 import { useLearnerModel, useMilestones, useRecentAttempts, useTests } from '../../training/useTraining'
 import { voiceMaxSteps } from '../../training/voicePlan'
 import { ImportConfirm } from '../settings/ImportConfirm'
-import { pickBackup, restoreBackup, type PickedBackup } from '../settings/dataSection'
-import { importFlow, resetDone, resetSide, resetWarning, type ImportEvent, type ImportFlow, type ResetScope } from '../settings/importConfirm'
+import { pickBackup, resetAndSay, restoreAndSay, type PickedBackup } from '../settings/dataSection'
+import { importFlow, resetWarning, type ImportEvent, type ImportFlow, type ResetScope } from '../settings/importConfirm'
 import { bandCounts, checkAllWell, checkBadge, checkListWords, checkTally, practiceStreakDays, ratingSeries, weeklyMinutes } from './progressStats'
 import { MilestoneList } from './MilestoneList'
 import { SkillMap } from './SkillMap'
@@ -137,11 +137,13 @@ export function ProgressPage() {
     return true
   }
 
-  const doImport = async (file: File) => {
+  const doImport = async ({ file, backup }: PickedBackup<File>) => {
     setBusy(true)
     try {
-      // The same steps as in Settings: the import, then the songs to sing for a singer who has none yet.
-      const res = await restoreBackup(await file.text())
+      // The same steps as in Settings: the songs the file names, the import, then the songs to sing for a
+      // singer who has none yet. An import that takes the singer away while this page shows singing ends
+      // on the singing set-up, and is said there.
+      const res = await restoreAndSay(await file.text(), backup, instrument)
       setMessage(`Imported ${res.attempts} attempts and ${res.skills} skills.`)
     } catch (e) {
       setMessage(`Import failed: ${e instanceof Error ? e.message : String(e)}`)
@@ -154,7 +156,7 @@ export function ProgressPage() {
   const onImport = (event: ImportEvent<PickedBackup<File>>) => {
     const next = importFlow(importing, event)
     setImporting(next.state)
-    if (next.importFile) void doImport(next.importFile.file)
+    if (next.importFile) void doImport(next.importFile)
   }
 
   // With two instruments the question depends on what the file holds, so the file is looked at first.
@@ -176,8 +178,8 @@ export function ProgressPage() {
   const resetScope = voiceOn ? instrument : undefined
   const onReset = async () => {
     if (!window.confirm(`${resetWarning(resetScope)} Reset now?`)) return
-    await resetTrainingData(resetSide(resetScope))
-    setMessage(resetDone(resetScope))
+    // A reset of singing takes this page away at once (the shell opens the singing set-up): the line is said there too.
+    setMessage(await resetAndSay(resetScope, instrument))
   }
 
   const lastTest = tests?.[0]

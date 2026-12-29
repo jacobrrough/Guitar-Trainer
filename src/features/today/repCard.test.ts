@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { REP_DOWN_ACCURACY, REP_UP_ACCURACY } from '../../training/constants'
+import { exerciseParams, generateExercise } from '../../training/exercises'
+import { DEFAULT_TUNING } from '../../training/exercises/builder'
 import { skillById } from '../../training/instruments'
+import { attemptPerformance } from '../../training/performance'
 import { nextRepStep, nextRepTempo } from '../../training/planner'
 import type { SkillDef } from '../../training/types'
 import { VOICE_SKILLS } from '../../training/voiceSkills'
 import type { ScoreSummary } from '../play/scoring'
-import { VOICE_TIPS } from '../play/voice/voiceCopy'
+import { VOICE_CLOSER, VOICE_CLOSER_BY_EAR, VOICE_TIPS } from '../play/voice/voiceCopy'
 import type { NoteReason, VoiceScoreSummary } from '../play/voice/voiceTracker'
+import { SING_COPY } from '../sing/singPage'
 import {
   FRETTING_TIP,
   LISTEN_FIRST,
@@ -385,10 +389,176 @@ describe('sungCardCopy: the line and the tip of a sung run, for the card it stan
     expect(sungCardCopy(slid, { glide: true }, true).tip).toBeNull()
   })
 
+  it('never tells a singer who ended a slide early to think higher, on a round card or on the last one', () => {
+    // The Slides block: the top came out under because the singer stopped where it was easy, as told.
+    const short = sungRun({ low: 2 }, 4, 6)
+    for (const blockOver of [false, true]) {
+      const copy = sungCardCopy(short, { glide: true }, blockOver)
+      expect(copy).toEqual({ line: 'You were on the note for 4 of 6 notes.', tip: VOICE_TIPS.slideLow })
+      expect(copy.tip).not.toMatch(/higher|try again/i)
+    }
+    // With what the Coach made of the round handed in, it is still the run's own tip that is shown.
+    expect(sungCardCopy(short, { glide: true }, false, (4 * 0.8) / 6).tip).toBe(VOICE_TIPS.slideLow)
+    expect(sungCardCopy(short, undefined, false).tip).toBe(VOICE_TIPS.low)
+  })
+
   it('has a line and no tip for a run whose reasons were not kept, and nothing at all before a run', () => {
     const { voice: _dropped, ...bare } = sungRun({ low: 3 })
     expect(sungCardCopy(bare as ScoreSummary, undefined, false)).toEqual({ line: 'You were on the note for 5 of 8 notes.', tip: null })
     expect(sungCardCopy(null, undefined, false)).toEqual({ line: '', tip: null })
+  })
+})
+
+describe('sungCardCopy: what is left when every note counted and the round was not clean', () => {
+  /** A round as the tracker sums it up: so many notes right in the middle, so many inside the band, so many that did not count. */
+  const round = (
+    perfects: number,
+    goods: number,
+    misses = 0,
+    over: Partial<Omit<VoiceScoreSummary['voice'], 'reasons'>> & { reasons?: Partial<Record<NoteReason, number>> } = {},
+  ): VoiceScoreSummary => {
+    const notes = perfects + goods + misses
+    return {
+      score: perfects * 100 + goods * 80,
+      streak: 0,
+      maxStreak: perfects + goods,
+      multiplier: 1,
+      perfects,
+      goods,
+      misses,
+      total: notes,
+      judged: notes,
+      accuracy: notes > 0 ? (perfects + goods) / notes : 0,
+      voice: { notes, hits: perfects + goods, octave: 0, medianCents: -30, ...over, reasons: { silent: 0, low: 0, high: 0, unsteady: 0, slid: 0, ...over.reasons } },
+    }
+  }
+  /** What the Coach makes of such a round: a note in the middle counts in full, one inside the band for four fifths. */
+  const coach = (perfects: number, goods: number, misses = 0) => (perfects + 0.8 * goods) / (perfects + goods + misses)
+  const match = voiceSkill('voice.pitch.match')
+
+  it('says so on the round card: "4 of 4 notes" and then "a step easier" must not be a riddle', () => {
+    // "Match a note", second step: on each note for most of it, or a little off the middle. Four notes
+    // that count, none of them clean, twice in a row: the Coach goes a step back.
+    const allGood = round(0, 4)
+    expect(coach(0, 4)).toBeCloseTo(0.8)
+    const first = sungCardCopy(allGood, undefined, false, coach(0, 4))
+    expect(first).toEqual({ line: 'You were on the note for 4 of 4 notes.', tip: VOICE_CLOSER })
+    const next = nextRepStep(1, coach(0, 4), 1, 3, true)
+    expect(next).toBe(0)
+    expect(nextSungRoundText({ step: { now: 1, next, nextLabel: match.steps![next].label }, tempo: 60, nextTempo: 60, accuracy: coach(0, 4) })).toBe('Next round a step easier: close notes')
+    // The words the lessons use for the screen, and the same line a song card gives.
+    expect(VOICE_CLOSER).toBe('Next, keep your dot in the middle of each bar, right to the end.')
+    expect(SING_COPY.closer).toBe(VOICE_CLOSER)
+  })
+
+  it('says nothing more after a clean round: the card can tell clean from not clean', () => {
+    expect(sungCardCopy(round(4, 0), undefined, false, coach(4, 0)).tip).toBeNull()
+    expect(sungCardCopy(round(3, 1), undefined, false, coach(3, 1)).tip).toBeNull()
+    // A clean round that the day's cap holds on its step shows no line: there is nothing left to do on it.
+    expect(nextRepStep(1, coach(4, 0), 0, 3)).toBe(1)
+  })
+
+  it('draws the line where the Coach does: the closer is there exactly when a round with every note counted does not move up', () => {
+    for (let perfects = 0; perfects <= 8; perfects++) {
+      const goods = 8 - perfects
+      const accuracy = coach(perfects, goods)
+      const movesUp = nextRepStep(0, accuracy, 0, 3) === 1
+      expect(sungCardCopy(round(perfects, goods), undefined, false, accuracy).tip === null, `${perfects} in the middle, ${goods} inside the band`).toBe(movesUp)
+      expect(accuracy >= REP_UP_ACCURACY).toBe(movesUp)
+    }
+  })
+
+  it('reads the round as the Coach itself does, and never leaves an easier step or a slower round unexplained', () => {
+    // The number the block runner hands in is the Coach's own (`attemptPerformance(result).acc`), not a
+    // sum written out in this file: should the Coach ever count a note differently, the card follows.
+    const coachOf = (perfects: number, goods: number) =>
+      attemptPerformance({ perfects, goods, misses: 0, total: perfects + goods, timingMedianMs: null, timingStdevMs: null, coverage: 1, durationSec: 30, playedTempo: 60, targetTempo: 60, speed: 1 }).acc
+    let explained = 0
+    for (let notes = 1; notes <= 12; notes++) {
+      for (let perfects = 0; perfects <= notes; perfects++) {
+        const goods = notes - perfects
+        const accuracy = coachOf(perfects, goods)
+        expect(accuracy).toBeCloseTo(coach(perfects, goods), 12)
+        const tip = sungCardCopy(round(perfects, goods), undefined, false, accuracy).tip
+        // The round before was like this one, on the same step or at the same pace: the Coach eases off.
+        const easier = nextRepStep(2, accuracy, 1, 3, true) < 2
+        const slower = nextRepTempo(80, accuracy, 80, 96, true, 54) < 80
+        // Every note counted, so "a step easier" or "a bit slower" needs a word about what was missing.
+        if (easier || slower) {
+          expect(tip, `${perfects} in the middle, ${goods} inside the band`).toBe(VOICE_CLOSER)
+          explained++
+        }
+        // A round the Coach moves up from has nothing left to do on it.
+        if (nextRepStep(1, accuracy, 1, 3) === 2) expect(tip, `${perfects} in the middle, ${goods} inside the band`).toBeNull()
+      }
+    }
+    expect(explained).toBeGreaterThan(20)
+  })
+
+  it('leaves the word to a tip the run has of its own', () => {
+    // A note that did not count is the more useful thing to talk about.
+    expect(sungCardCopy(round(0, 3, 1, { reasons: { low: 1 } }), undefined, false, coach(0, 3, 1)).tip).toBe(VOICE_TIPS.low)
+    // So is a habit of sliding up to the notes, and that it was sung an octave lower.
+    expect(sungCardCopy(round(0, 4, 0, { reasons: { slid: 4 } }), undefined, false, coach(0, 4)).tip).toBe(VOICE_TIPS.slid)
+    expect(sungCardCopy(round(0, 4, 0, { octave: -1 }), undefined, false, coach(0, 4)).tip).toBe(VOICE_TIPS.octaveLower)
+    // On a chart of slides, sliding is no habit: there the closer is what is left to say.
+    expect(sungCardCopy(round(0, 6, 0, { reasons: { slid: 6 } }), { glide: true }, false, coach(0, 6)).tip).toBe(VOICE_CLOSER)
+  })
+
+  it('never speaks after a round in which a note did not count, or in which nothing was sung', () => {
+    const { voice: _dropped, ...bare } = round(0, 3, 1)
+    expect(sungCardCopy(bare as ScoreSummary, undefined, false, coach(0, 3, 1)).tip).toBeNull()
+    expect(sungCardCopy(round(0, 0, 4, { reasons: { silent: 4 } }), undefined, false, 0).tip).toBe(VOICE_TIPS.silent)
+    expect(sungCardCopy(round(0, 0, 0), undefined, false, 0).tip).toBeNull()
+    expect(sungCardCopy(null, undefined, false, 0.8)).toEqual({ line: '', tip: null })
+  })
+
+  it('stands on the card that ends the block too, ahead of the tip of the skill, and asks for no other go', () => {
+    const over = sungCardCopy(round(0, 2), undefined, true, coach(0, 2))
+    expect(over.tip).toBe(VOICE_CLOSER)
+    expect(over.tip).not.toMatch(/try again|once more|another go|next time/i)
+    expect(blockTip({ accuracy: coach(0, 2), skillTips: match.tips, sung: { runTip: over.tip } })).toBe(VOICE_CLOSER)
+    // After a clean block the skill's own tip is what is left, as before.
+    expect(blockTip({ accuracy: 1, skillTips: match.tips, sung: { runTip: sungCardCopy(round(2, 0), undefined, true, 1).tip } })).toBe(match.tips[0])
+  })
+
+  it('is only said where the caller knows what the Coach made of the round: without it the copy is as it was', () => {
+    // A song card asks its own question (is the level done well?) and adds the line itself.
+    expect(sungCardCopy(round(0, 4), undefined, false).tip).toBeNull()
+    expect(sungCardCopy(round(0, 4), undefined, true).tip).toBeNull()
+  })
+
+  it('speaks of the note, not of a bar, where the notes stay hidden until they are sung', () => {
+    // "Echo a short tune": the bar of a note is drawn only once the note has been judged, so there is
+    // no bar to keep a dot in the middle of. The line names what this singer can go by: the app's turn.
+    const built = (skill: SkillDef) => generateExercise(skill, skill.generators[0], exerciseParams(skill, skill.generators[0], skill.startTempo, { low: 45, high: 59, easy: 52 }), DEFAULT_TUNING).chart
+    const echo = voiceSkill('voice.pitch.echo')
+    const byEar = built(echo).voice
+    expect(byEar!.hideAnswers).toBe(true)
+    expect(sungCardCopy(round(0, 6), byEar, false, coach(0, 6))).toEqual({ line: 'You were on the note for 6 of 6 notes.', tip: VOICE_CLOSER_BY_EAR })
+    expect(VOICE_CLOSER_BY_EAR).toBe('Next, land right on each note and hold it as long as the app did.')
+    expect(VOICE_CLOSER_BY_EAR).not.toMatch(/\b(dot|bars?|screen|middle)\b/i)
+    // On the card that ends the block as well, and never after a clean round or over a tip of the run's own.
+    expect(sungCardCopy(round(0, 6), byEar, true, coach(0, 6)).tip).toBe(VOICE_CLOSER_BY_EAR)
+    expect(sungCardCopy(round(6, 0), byEar, false, coach(6, 0)).tip).toBeNull()
+    expect(sungCardCopy(round(0, 5, 1, { reasons: { low: 1 } }), byEar, false, coach(0, 5, 1)).tip).toBe(VOICE_TIPS.low)
+    // Every other exercise shows its bars, and keeps the line about them.
+    const others = VOICE_SKILLS.filter((skill) => skill.id !== echo.id)
+    expect(others.length).toBe(VOICE_SKILLS.length - 1)
+    for (const skill of others) {
+      const voice = built(skill).voice
+      expect(voice!.hideAnswers, skill.id).toBeUndefined()
+      expect(sungCardCopy(round(0, 4), voice, false, coach(0, 4)).tip, skill.id).toBe(VOICE_CLOSER)
+    }
+  })
+
+  it('is plain and kind', () => {
+    for (const closer of [VOICE_CLOSER, VOICE_CLOSER_BY_EAR]) {
+      expect(closer).not.toMatch(NOT_FOR_A_SINGER)
+      expect(closer).not.toMatch(/\d|%|accuracy|clean|perfect/i)
+      expect(closer).not.toMatch(/try again|once more|another go|next time/i)
+      expect(closer.length).toBeLessThanOrEqual(90)
+    }
   })
 })
 

@@ -121,10 +121,15 @@ export interface AttemptResult {
   /**
    * Sung runs only. `medianCents`: median distance from the written notes in cents, octave folded
    * (negative = under the note); null when there was nothing to measure. `topMissed`: missed notes among
-   * the top three semitones of the piece that came out low or were not heard, the sign that the key
-   * sits too high.
+   * the top three semitones of the piece that came out low (sung under the note; a note that was not
+   * heard is not counted here, nor is one that came out high or unsteady). By itself it says little:
+   * a narrow tune is mostly "top", and a singer who is flat everywhere misses there too. So beside it,
+   * `topTotal`: how many notes in that top zone were settled; `restTotal`: how many under it were;
+   * `restMissed`: how many of those under it were missed, for any reason. The key sits too high when
+   * the top came out low and the rest did not go the same way. A run stored before these three existed
+   * has none of them: there is nothing to compare its top with, so it must not be read as "too high".
    */
-  voice?: { medianCents: number | null; topMissed: number }
+  voice?: { medianCents: number | null; topMissed: number; topTotal?: number; restTotal?: number; restMissed?: number }
 }
 
 export interface Performance {

@@ -2,13 +2,15 @@
  * Milestone detectors (pure): compare learner state before/after an event and
  * return durable "you got somewhere" records. `now` is always passed in.
  *
- * Where a sentence would not suit a singer (something "played", a rating, a percentage) the detector
- * takes the instrument and words it for them. That argument chooses words only: keys, kinds and values
+ * Where a sentence would not suit a singer (something "played", a rating, a percentage, a tempo in
+ * numbers, a level of a song by its number, a stage under another name than the skill map gives it)
+ * the detector takes the instrument and words it for them. That argument chooses words only: keys, kinds and values
  * are the same, and the record is not stamped here. The Coach stamps a voice milestone and prefixes the
  * keys that would otherwise clash with the guitar's (streaks and checks), see docs/SINGING.md §6.
  */
-import { BAND_THRESHOLDS, MILESTONE_TEMPO_STEP, STREAK_MILESTONES } from './constants'
+import { BAND_THRESHOLDS, MILESTONE_TEMPO_STEP, PLAIN_STAGE_NAMES, STREAK_MILESTONES } from './constants'
 import { effectiveRating, masteryBand, stepWithin } from './learner'
+import { sungLevel } from './planner'
 import { songLevelDone } from './review'
 import { prerequisitesSolid } from './skills'
 import type { InstrumentId, MasteryBand, Milestone, SkillDef, SkillState, SongItemState, TestRecord, TestType } from './types'
@@ -34,12 +36,15 @@ function stateBand(state: SkillState | null, now: number): number {
   return state ? bandIndex(masteryBand(effectiveRating(state, now))) : 0
 }
 
-/** A skill's mastery band rose from `before` to `after`. */
+/**
+ * A skill's mastery band rose from `before` to `after`. A singer reads the stage by the name the skill
+ * map gives it in plain words (PLAIN_STAGE_NAMES); the guitar's milestone keeps the names it always had.
+ */
 export function bandMilestone(skill: SkillDef, before: SkillState | null, after: SkillState, now: number, instrument: InstrumentId = 'guitar'): Milestone | null {
   const from = stateBand(before, now)
   const to = stateBand(after, now)
   if (to <= from) return null
-  const label = BAND_LABELS[BAND_ORDER[to]]
+  const label = instrument === 'voice' ? PLAIN_STAGE_NAMES[BAND_ORDER[to]] : BAND_LABELS[BAND_ORDER[to]]
   return {
     at: now,
     type: 'band',
@@ -68,12 +73,18 @@ export function tempoMilestone(skill: SkillDef, before: SkillState | null, after
   const multiple = Math.floor(after.tempoCeiling / MILESTONE_TEMPO_STEP) * MILESTONE_TEMPO_STEP
   const previous = Math.floor((before?.tempoCeiling ?? 0) / MILESTONE_TEMPO_STEP) * MILESTONE_TEMPO_STEP
   if (multiple < skill.startTempo || multiple <= previous || multiple <= 0) return null
+  // A singer is told that it went cleanly, and from the second time on that it was a little quicker:
+  // the tempo in numbers is kept off every other screen of the singing side, and off this one too.
+  const first = previous < skill.startTempo
+  const sung = first
+    ? { title: `${skill.name}: sung cleanly`, detail: `You sang ${skill.name} cleanly.` }
+    : { title: `${skill.name}: clean, and a little quicker`, detail: `You sang ${skill.name} cleanly, a little quicker than before.` }
+  const played = { title: `${skill.name} clean at ${multiple} bpm`, detail: `You played ${skill.name} cleanly at ${multiple} bpm.` }
   return {
     at: now,
     type: 'tempo',
     skillId: skill.id,
-    title: `${skill.name} clean at ${multiple} bpm`,
-    detail: `You ${instrument === 'voice' ? 'sang' : 'played'} ${skill.name} cleanly at ${multiple} bpm.`,
+    ...(instrument === 'voice' ? sung : played),
     value: multiple,
     key: `tempo:${skill.id}:${multiple}`,
   }
@@ -116,19 +127,24 @@ export function unlockMilestones(
   ratingsAfter: Record<string, number>,
   now: number,
   known: Pick<OpenContext, 'attempts' | 'taught'> = {},
+  instrument: InstrumentId = 'guitar',
 ): Milestone[] {
-  return unlockMilestonesBetween(skills, { ...known, ratings: ratingsBefore }, { ...known, ratings: ratingsAfter }, now)
+  return unlockMilestonesBetween(skills, { ...known, ratings: ratingsBefore }, { ...known, ratings: ratingsAfter }, now, instrument)
 }
 
 /**
  * The same with everything the rule looks at given for both moments (see `openContextOf`), so rust counts
  * here exactly as it does in the plan. The text only says "everything it builds on is solid" when that is
  * why the skill opened: a skill can also open because a skill check rated it solid by itself.
+ *
+ * A singer reads "in place" for "solid": on a singer's skill map "Solid" is the name of a stage
+ * (PLAIN_STAGE_NAMES), and the stage before the one a skill has to reach for the next to open.
  */
-export function unlockMilestonesBetween(skills: SkillDef[], contextBefore: OpenContext, contextAfter: OpenContext, now: number): Milestone[] {
+export function unlockMilestonesBetween(skills: SkillDef[], contextBefore: OpenContext, contextAfter: OpenContext, now: number, instrument: InstrumentId = 'guitar'): Milestone[] {
   const before = skillOpener(skills, contextBefore)
   const after = skillOpener(skills, contextAfter)
   const byId = new Map(skills.map((s) => [s.id, s]))
+  const there = instrument === 'voice' ? 'in place' : 'solid'
   return skills
     .filter((s) => s.prerequisites.length > 0 && after(s) && !before(s))
     .map((s) => ({
@@ -137,7 +153,7 @@ export function unlockMilestonesBetween(skills: SkillDef[], contextBefore: OpenC
       skillId: s.id,
       title: `${s.name} unlocked`,
       detail: prerequisitesSolid(s, contextAfter.ratings, byId)
-        ? `Everything ${s.name} builds on is solid now, so it can appear in your practice.`
+        ? `Everything ${s.name} builds on is ${there} now, so it can appear in your practice.`
         : `You are ready for ${s.name}, so it can appear in your practice.`,
       key: `unlock:${s.id}`,
     }))
@@ -168,12 +184,16 @@ export function songMilestone(songTitle: string, before: SongItemState | null, a
   const was = before?.bestAccuracy ?? 0
   const is = after.bestAccuracy ?? 0
   if (songLevelDone(was) || !songLevelDone(is)) return null
+  // A singer's level has a name, the one on the song page and in the title of its block, never a
+  // number; and it is "done well", as a task of a singer's check is, not "mastered".
+  const level = sungLevel(after.level + 1)
+  const sung = { title: `${songTitle}: ${level} done well`, detail: `You sang nearly every note of ${level} in tune.` }
+  const played = { title: `${songTitle} · Level ${after.level + 1} mastered`, detail: `You reached ${Math.round(is * 100)}% accuracy on level ${after.level + 1}.` }
   return {
     at: now,
     type: 'song',
     songId: after.songId,
-    title: `${songTitle} · Level ${after.level + 1} mastered`,
-    detail: instrument === 'voice' ? `You sang nearly every note of level ${after.level + 1} in tune.` : `You reached ${Math.round(is * 100)}% accuracy on level ${after.level + 1}.`,
+    ...(instrument === 'voice' ? sung : played),
     value: after.level,
     key: `song:${after.songId}:${after.level}`,
   }

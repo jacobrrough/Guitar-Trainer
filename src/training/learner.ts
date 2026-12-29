@@ -21,9 +21,11 @@ import {
   RUST_POINTS_PER_WEEK,
   SONG_FULL_SPEED,
   STEP_DOWN_LOW_RUNS,
+  STEP_ROUND_FULL_NOTES,
   STEP_UP_CLEAN_RUNS,
   UNRELIABLE_K_DIVISOR,
 } from './constants'
+import { itemDifficulty } from './difficulty'
 import type { Attempt, LearnerModel, MasteryBand, SkillDef, SkillState } from './types'
 
 const DAY_MS = 86400000
@@ -173,6 +175,18 @@ function stepOfRun(attempt: Pick<Attempt, 'params'>, lastStep: number): number {
 }
 
 /**
+ * How far rounds on one step of a ladder can carry the rating: where `ratingDelta` stops the gain of an
+ * accurate run there (RATING_HEADROOM above the difficulty of the step, and the stop of that part of the
+ * ladder). The top step leads all the way, and under the first step there is nothing.
+ */
+function stepLeadsTo(skill: SkillDef, step: number, top: number): number {
+  if (step < 0) return 0
+  if (step >= top) return 100
+  const difficulty = itemDifficulty(skill, { tempo: skill.refTempo, bonus: skill.steps?.[step]?.bonus })
+  return Math.min(difficulty + RATING_HEADROOM, tempoProgressRating(step, { start: 0, target: top }))
+}
+
+/**
  * Rating change for a run of a step skill (a skill with `steps`: one tempo, harder content step by
  * step). It is `ratingDelta`, unchanged, with the ladder where the tempos are: the step of the run is
  * the tempo played, the step below the one practice starts from is the ceiling (the highest step
@@ -185,11 +199,32 @@ function stepOfRun(attempt: Pick<Attempt, 'params'>, lastStep: number): number {
  *
  * Why not the tempos: a step skill has one tempo, its start and its target, so by the tempo rule every
  * accurate run would be "at the target" and the easiest step would carry the rating to the top.
+ *
+ * A loss is bounded as a gain is. Each step owns a part of the scale, from what the step under it leads
+ * to up to what it leads to itself (for "Match a note" 0 to 50, 50 to 62, 62 to 70, 70 to 100), and a
+ * rough round moves the rating only inside the part of the step it was sung on:
+ * - not at all while the rating is above what that step leads to. Those points were earned higher up
+ *   (or given by the set-up), and this step cannot give them back: the warm-up, one step easier on
+ *   purpose, took a rating at the unlock line under it round by round with no way to rise;
+ * - never below what the step under it leads to, nor below what the step under the one reached leads
+ *   to. Being promoted to a stricter step (35 cents where it was 50) is no evidence against the steps
+ *   sung cleanly to get there. Without this the skill sank as it was promoted, and took the skills
+ *   built on it with it. The step itself still comes down after three low rounds (`nextStep`), and
+ *   the floor comes down with it.
+ *
+ * A round of fewer than STEP_ROUND_FULL_NOTES notes counts for its share of them, up and down: two
+ * long held notes are half a sample, and one missed note of two is not a 50 % round of four.
  */
-function stepRatingDelta(state: SkillState, attempt: Attempt, lastStep: number): number {
+function stepRatingDelta(state: SkillState, attempt: Attempt, skill: SkillDef, lastStep: number): number {
   const top = stepWithin(attempt.params?.maxStep, lastStep, lastStep)
-  const shown = Math.max(0, stepWithin(state.step, lastStep, 0) - 1)
-  return ratingDelta({ ...state, tempoCeiling: shown }, { ...attempt, playedTempo: stepOfRun(attempt, lastStep) }, { start: 0, target: top })
+  const reached = Math.min(stepWithin(state.step, lastStep, 0), top)
+  const sung = Math.min(stepOfRun(attempt, lastStep), top)
+  const weight = attempt.total > 0 ? Math.min(1, attempt.total / STEP_ROUND_FULL_NOTES) : 1
+  const delta = weight * ratingDelta({ ...state, tempoCeiling: Math.max(0, reached - 1) }, { ...attempt, playedTempo: stepOfRun(attempt, lastStep) }, { start: 0, target: top })
+  if (delta >= 0) return delta
+  if (state.rating > stepLeadsTo(skill, sung, top)) return 0
+  const floor = stepLeadsTo(skill, Math.max(sung, reached) - 1, top)
+  return Math.max(delta, Math.min(0, floor - state.rating))
 }
 
 /**
@@ -246,7 +281,7 @@ export function applyAttempt(
 ): SkillState {
   if (attempt.bleed) return state
   const lastStep = lastStepOf(skill)
-  const delta = lastStep >= 0 ? stepRatingDelta(state, attempt, lastStep) : ratingDelta(state, attempt, { start: skill.startTempo, target: skill.targetTempo })
+  const delta = lastStep >= 0 ? stepRatingDelta(state, attempt, skill, lastStep) : ratingDelta(state, attempt, { start: skill.startTempo, target: skill.targetTempo })
   const rating = Math.min(100, Math.max(0, state.rating + delta))
   const days = state.lastPracticedAt === undefined ? 0 : Math.max(0, (now - state.lastPracticedAt) / DAY_MS)
   const measured = updateTempoCeiling([...recentAttempts, attempt], now)

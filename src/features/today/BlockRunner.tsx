@@ -363,7 +363,10 @@ function ExerciseRunner({ block, session, startRange }: { block: ExerciseBlock; 
   // A singer's result: how many notes they were on, and what the run itself showed (under the note, not heard).
   // (The summary is there whenever a card is: the player hands it over together with the result.)
   // On the card that ends the block the tip does not ask for another go: there is none.
-  const sungCopy = sung ? sungCardCopy(lastSummary, exercise.chart.voice, blockOutcome !== null) : null
+  // What the Coach made of that round goes with it, so the card can say what is left when every note
+  // counted and the round was not clean (both outcomes carry the performance of the round last sung).
+  const roundAccuracy = blockOutcome?.performance.acc ?? repOutcome?.performance.acc
+  const sungCopy = sung ? sungCardCopy(lastSummary, exercise.chart.voice, blockOutcome !== null, roundAccuracy) : null
   // After slides the singer is asked how they felt, on the card of that round and on no later one.
   const feltQuestion =
     sung && asksHowItFelt(exercise.chart) ? <FeltQuestion answer={felt?.round === rep ? felt : null} busy={feltBusy} trouble={feltTrouble} onAnswer={answerFelt} /> : null

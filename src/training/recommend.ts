@@ -8,12 +8,14 @@ import {
   SONG_FULL_SPEED,
   SONG_SLOW_DOWN_ACCURACY,
   SONG_SPEED_STEPS,
+  START_TEMPO_FACTOR,
   TEST_PASS,
   TIMING_BIAS_WARN_MS,
   VOICE_TEST_PASS,
   WEAK_BAR_ACCURACY,
 } from './constants'
 import { stepWithin } from './learner'
+import { sungLevel } from './planner'
 import { detectPlateau, nextIntervention } from './plateau'
 import { songLevelDone } from './review'
 import type { Attempt, InstrumentId, LearnerModel, PassCriteria, Recommendation, SkillDef, SongSummary } from './types'
@@ -44,6 +46,17 @@ export interface RecommendContext {
  * Two things need no option because they belong to the skill itself: a tempo floor
  * (`SkillDef.minTempo`: no card proposes a tempo under it) and a step ladder (`SkillDef.steps`: its
  * cards speak of steps, never of a tempo, and their action carries none).
+ *
+ * What a singer's cards do that the built-in ones do not:
+ * - they name no tempo in numbers (the action still carries one), no level of a song by a number (its
+ *   name, as the song page gives it), and "unlock" no level: a singer can choose any level from the
+ *   first day;
+ * - they speak from the rounds sung last, whatever block those were in, and go once the singer is past
+ *   them: a card about two clean rounds is dropped when the exercise has been sung cleanly quicker
+ *   since, and a card about a check when the skill has been sung since the check;
+ * - they promise only what the plan does. No planner rule reads a plateau or a check that did not go
+ *   well, so those cards say what was seen and offer the exercise, and announce no change of plan.
+ * The built-in cards are the guitar's, letter for letter and rule for rule, as they were before singing.
  */
 export interface RecommendOptions {
   /** Whose words the cards speak. Default 'guitar'. */
@@ -114,6 +127,18 @@ function notUnderFloor(tempo: number, skill: SkillDef | undefined): number {
 }
 
 /**
+ * The tempo the next main exercise of a skill starts at, as the planner works it out (`startTempoOf` and
+ * `makeExercise` in planner.ts): a little above the tempo sung cleanly so far, or the skill's start
+ * tempo while there is none, never above its target and never under its floor. A skill the list does
+ * not know has no next exercise to speak of: Infinity, so nothing is promised about it.
+ */
+function nextStartTempo(skill: SkillDef | undefined, tempoCeiling: number | undefined): number {
+  if (!skill) return Infinity
+  const start = tempoCeiling !== undefined && tempoCeiling > 0 ? tempoCeiling * START_TEMPO_FACTOR : skill.startTempo
+  return notUnderFloor(Math.min(Math.round(start), skill.targetTempo), skill)
+}
+
+/**
  * Where a run of a step skill stood: its step, the highest step that learner can reach (the last one,
  * or the limit the run carries), and `start`, the step the next exercise of the skill begins on (the
  * one the learner has reached, as the planner reads it). A card names a step only where `start` bears
@@ -161,9 +186,10 @@ function songRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recomm
       out.push({
         id: 'song-level-up',
         priority: 50,
-        title: `Level ${shown + 1} unlocked.`,
+        // Nothing is "unlocked" for a singer: every level of a song can be chosen from the first day.
+        title: voice ? `${title}: ${sungLevel(shown)} went well.` : `Level ${shown + 1} unlocked.`,
         reason: voice
-          ? `${title}: level ${shown} went well. It will come back now and then, so it stays fresh.`
+          ? `Next comes ${sungLevel(shown + 1)}. ${sungLevel(shown)} will come back now and then, so it stays fresh.`
           : `${title}: ${pct(a.accuracy)} % at full speed on level ${shown}. Level ${shown} goes into your review schedule.`,
         action: { type: 'song', songId, level: level + 1, speed: 1 },
       })
@@ -200,13 +226,13 @@ function songRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recomm
         : level > 0
           ? 'Let’s slow it down before dropping a level.'
           : 'Let’s slow it down.'
-      const voiceTitle = dropLevel ? `Level ${shown} was hard twice: going back to level ${shown - 1}.` : `Level ${shown} once more, a little easier.`
+      const voiceTitle = dropLevel ? `${sungLevel(shown)} was hard twice: going back to ${sungLevel(shown - 1)}.` : `${sungLevel(shown)} once more, a little easier.`
       out.push({
         id: 'song-slow-down',
         priority: 50,
         title: voice ? voiceTitle : guitarTitle,
         reason: voice
-          ? `${title}: level ${shown} was hard ${dropLevel ? 'two times in a row. The level before it will feel better' : 'last time'}.`
+          ? `${title}: ${sungLevel(shown)} was hard ${dropLevel ? 'two times in a row. The level before it will feel better' : 'last time'}.`
           : `${title}: ${pct(a.accuracy)} % on level ${shown}${prevFailed ? ' after another result under 70 %' : ''}.`,
         action: dropLevel
           ? { type: 'song', songId, level: level - 1, speed: 1 }
@@ -221,8 +247,12 @@ function exerciseRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Re
   const { voice } = rules
   const out: Recommendation[] = []
   const nameOf = (id: string) => ctx.skills.find((s) => s.id === id)?.name ?? id
+  // The built-in cards read the rounds of the main exercise alone. A singer's read the rounds sung
+  // last in any block: the skill a singer sings best is the daily warm-up, and a card from last week's
+  // main exercise stood for ten days beside a warm-up that had long passed it.
+  const rounds = (a: Attempt) => (voice ? a.kind === 'practice' || a.kind === 'warmup' || a.kind === 'review' : a.kind === 'practice')
   const practice = groupBy(
-    desc.filter((a) => a.kind === 'practice' && a.skillId),
+    desc.filter((a) => rounds(a) && a.skillId),
     (a) => a.skillId,
   )
   let ratchet: Recommendation | null = null
@@ -264,13 +294,27 @@ function exerciseRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Re
       // The Coach never asks for faster than the skill's target tempo, so the card must not promise it.
       const top = def?.targetTempo ?? Infinity
       const next = Math.min(top, Math.round(tempo * 1.05))
-      const rounds = voice ? 'Two clean rounds in a row.' : `Two reps in a row at ${pct(b.accuracy)} % and ${pct(a.accuracy)} %.`
-      ratchet = {
-        id: 'tempo-ratchet',
-        priority: 40,
-        title: `${nameOf(skillId)} now clean at ${tempo} bpm.`,
-        reason: next > tempo ? `${rounds} Next: ${next} bpm.` : `${rounds} That is the tempo this exercise aims for: a few more clean rounds there and it is done.`,
-        action: { type: 'practice', skillId, tempo: Math.max(next, Math.min(tempo, top)) },
+      const reps = `Two reps in a row at ${pct(b.accuracy)} % and ${pct(a.accuracy)} %.`
+      const proposed = Math.max(next, Math.min(tempo, top))
+      // A singer's card is old news once the exercise has been sung cleanly at what it proposes or
+      // quicker: the plan is past it. (Clean rounds at the target itself are the one case where the
+      // card proposes the tempo just sung: "a few more clean rounds there".)
+      const shown = ctx.model.skills[skillId]?.tempoCeiling ?? 0
+      const overtaken = voice && shown >= proposed && !(tempo >= top)
+      if (!overtaken) {
+        ratchet = {
+          id: 'tempo-ratchet',
+          priority: 40,
+          title: voice ? `${nameOf(skillId)}: two clean rounds in a row.` : `${nameOf(skillId)} now clean at ${tempo} bpm.`,
+          reason: voice
+            ? next > tempo
+              ? 'Next it goes a little quicker.'
+              : 'That is as quick as this exercise gets: a few more clean rounds there and it is done.'
+            : next > tempo
+              ? `${reps} Next: ${next} bpm.`
+              : `${reps} That is the tempo this exercise aims for: a few more clean rounds there and it is done.`,
+          action: { type: 'practice', skillId, tempo: proposed },
+        }
       }
     }
     if (!fallback && a.accuracy < 0.6 && b.accuracy < 0.6) {
@@ -278,8 +322,13 @@ function exerciseRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Re
       // nothing slower to offer: the same tempo again, after listening to it first.
       const tempo = notUnderFloor(Math.max(30, Math.round(a.playedTempo * 0.9)), def)
       const atFloor = def?.minTempo !== undefined && Math.round(a.playedTempo) <= def.minTempo
-      const voiceTitle = atFloor ? `${nameOf(skillId)}: listen first, then once more.` : `${nameOf(skillId)}: a calmer pace next time, ${tempo} bpm.`
-      const voiceReason = atFloor ? 'The last two rounds were hard. Hearing it first makes the next round easier.' : 'The last two rounds were hard. A calmer pace gives you time to hear each note.'
+      // A singer is promised a calmer pace only where the next exercise has one. It starts a little
+      // above the tempo sung cleanly so far (the planner's own start), and two hard rounds do not always
+      // bring that down: a clean round earlier in the block still holds it, and a warm-up never lowers
+      // it. Where nothing gets calmer the card gives the advice that is true of any next round.
+      const calmer = !atFloor && nextStartTempo(def, ctx.model.skills[skillId]?.tempoCeiling) < Math.round(a.playedTempo)
+      const voiceTitle = calmer ? `${nameOf(skillId)}: a calmer pace next time.` : `${nameOf(skillId)}: listen first, then once more.`
+      const voiceReason = calmer ? 'The last two rounds were hard. A calmer pace gives you time to hear each note.' : 'The last two rounds were hard. Hearing it first makes the next round easier.'
       fallback = {
         id: 'fallback-density',
         priority: 40,
@@ -304,17 +353,22 @@ function testRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recomm
   )
   let up: Recommendation | null = null
   let down: Recommendation | null = null
+  // A singer's card about a check is old news once the skill has been sung since: the rounds speak
+  // then. (The built-in card stands for as long as the check is among the runs looked at.)
+  const sungSince = (skillId: string, check: Attempt, clean = false) =>
+    desc.some((a) => a.skillId === skillId && a.kind !== 'test' && a.kind !== 'song' && a.at > check.at && (!clean || a.accuracy >= REP_UP_ACCURACY))
   for (const [id, list] of tests) {
     const skillId = id as string
     const passed = (a: Attempt) => meetsCriteria(rules.passCriteria, a)
     const def = ctx.skills.find((s) => s.id === skillId)
+    const stillNews = !voice || !sungSince(skillId, list[0])
     if (hasSteps(def)) {
       if (!rules.stepSkills) continue
       // A check passed below the highest step within reach names the next step. On that step there is nothing to add.
       // The check itself opens no step (that takes clean rounds in practice), so the card says which it is:
       // open already, or close.
       const { step, top, start } = ladderOfRun(def, list[0], ctx.model)
-      if (!up && passed(list[0]) && step < top) {
+      if (!up && stillNews && passed(list[0]) && step < top) {
         const open = start > step
         up = {
           id: 'test-passed-step-up',
@@ -330,20 +384,23 @@ function testRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recomm
       const top = def?.targetTempo ?? Infinity
       const from = Math.round(list[0].targetTempo)
       // A check passed at the skill's own target tempo has nowhere faster to go: no card.
-      if (!up && passed(list[0]) && from < top) {
+      // A singer is promised "a little quicker" only where the next exercise is: it starts a little
+      // above the tempo sung cleanly so far, so that tempo has to have reached the tempo of the check.
+      // (A skill met for the first time in a check starts where everyone starts.)
+      const quickerNext = !voice || (ctx.model.skills[skillId]?.tempoCeiling ?? 0) >= from
+      if (!up && stillNews && quickerNext && passed(list[0]) && from < top) {
         const to = Math.min(top, Math.round(from * 1.1))
         up = {
           id: 'test-passed-target-up',
           priority: 70,
-          title: `${nameOf(skillId)}: ${from} → ${to} bpm.`,
-          reason: voice
-            ? `You passed the check at ${from} bpm. Next comes ${to} bpm.`
-            : `Check passed at ${from} bpm with ${pct(list[0].accuracy)} % accuracy. The next step is ${to} bpm.`,
+          title: voice ? `${nameOf(skillId)}: your check went well.` : `${nameOf(skillId)}: ${from} → ${to} bpm.`,
+          reason: voice ? 'Next it goes a little quicker.' : `Check passed at ${from} bpm with ${pct(list[0].accuracy)} % accuracy. The next step is ${to} bpm.`,
           action: { type: 'practice', skillId, tempo: to },
         }
       }
     }
-    if (!down && list.length >= 2 && !passed(list[0]) && !passed(list[1])) {
+    // For a singer this too is old news once the skill has been sung cleanly since the second check.
+    if (!down && list.length >= 2 && !passed(list[0]) && !passed(list[1]) && !(voice && sungSince(skillId, list[0], true))) {
       const prereq = def?.prerequisites[0]
       // The exercise to go back to: the one under the skill, or the skill itself. Its floor holds for the
       // tempo proposed, and when it is a step skill no tempo is proposed at all.
@@ -352,15 +409,20 @@ function testRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recomm
       const tempo = notUnderFloor(Math.round(list[0].targetTempo * 0.85), target)
       const guitarTitle = prereq ? `We’ll build this from the ${nameOf(prereq)} drill.` : `We’ll rebuild ${nameOf(skillId)} a little slower.`
       const plainTitle = prereq ? `We will build this from ${nameOf(prereq)}.` : `We will take ${nameOf(skillId)} a little easier.`
-      // The built-in sentence promises a tempo; where none is proposed, or for a singer, the plain one is used.
-      const plain = voice || !paced
+      // The built-in sentence promises a tempo; where none is proposed the plain one is used.
+      const plain = !paced
+      // A singer is told what was seen and offered the exercise. No planner rule reads a check that did
+      // not go well, so "we go back and build it up again" announced a plan that never came.
+      const sung = { title: `${nameOf(skillId)} was not there yet in two checks.`, reason: prereq ? `It builds on ${nameOf(prereq)}. A few rounds of that often help.` : 'A few unhurried rounds of it often help.' }
       down = {
         id: 'test-failed-prereq',
         priority: 70,
-        title: plain ? plainTitle : guitarTitle,
-        reason: plain
-          ? `${nameOf(skillId)} was not there yet in two checks, so we go back a little and build it up again.`
-          : `${nameOf(skillId)} missed the test twice. Prerequisite drill for 3 sessions, tempo −15 % to ${tempo} bpm.`,
+        title: voice ? sung.title : plain ? plainTitle : guitarTitle,
+        reason: voice
+          ? sung.reason
+          : plain
+            ? `${nameOf(skillId)} was not there yet in two checks, so we go back a little and build it up again.`
+            : `${nameOf(skillId)} missed the test twice. Prerequisite drill for 3 sessions, tempo −15 % to ${tempo} bpm.`,
         action: paced ? { type: 'practice', skillId: prereq ?? skillId, tempo } : { type: 'practice', skillId: prereq ?? skillId },
       }
     }
@@ -372,14 +434,6 @@ function testRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recomm
 
 function sameDay(a: number, b: number): boolean {
   return new Date(a).toDateString() === new Date(b).toDateString()
-}
-
-/** What each plateau step asks of a singer, in plain words (the built-in descriptions speak of tempo, reps and filming the hands). */
-function voicePlateauWords(step: 1 | 2 | 3 | 4, prerequisite: string | undefined): string {
-  if (step === 1) return 'time for a gentler week, with more rounds'
-  if (step === 2) return 'time for a different version of the exercise'
-  if (step === 3) return prerequisite ? `time for a few days on ${prerequisite}` : 'time for a few easy days on it'
-  return 'time for a two-week rest from this one'
 }
 
 function plateauRule(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recommendation | null {
@@ -407,13 +461,15 @@ function plateauRule(ctx: RecommendContext, desc: Attempt[], rules: Rules): Reco
     // Never under the floor of the skill the tempo is for; a step skill is given no tempo at all.
     const tempo = notUnderFloor(Math.round(base * step.tempoFactor), targetDef)
     const span = `${weeks} ${weeks === 1 ? 'week' : 'weeks'}`
-    const prereqName = prereq ? (targetDef?.name ?? prereq) : undefined
     const rec: Recommendation = {
       id: 'plateau',
       priority: 60,
-      title: voice ? `${def.name} has stayed the same for ${span}: ${voicePlateauWords(step.step, prereqName)}.` : `${span} flat on ${def.name}: ${step.description}.`,
+      // A singer is told what was seen, and what often helps. The built-in card names an intervention
+      // ("a gentler week, with more rounds" in a singer's words); no planner rule plans one, so a
+      // singer's card does not announce it.
+      title: voice ? `${def.name} has stayed the same for ${span}.` : `${span} flat on ${def.name}: ${step.description}.`,
       reason: voice
-        ? 'That happens to everyone. A change often gets things moving again.'
+        ? 'That happens to everyone. A few easy rounds on it often get things moving again.'
         : `${det.count} attempts over ${Math.round(det.days)} days, ${det.slopePerDay.toFixed(2)} rating points per day.`,
       action: hasSteps(targetDef) ? { type: 'practice', skillId: target } : { type: 'practice', skillId: target, tempo },
     }

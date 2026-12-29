@@ -115,7 +115,9 @@ describe('courseEntry: the same card for the singing course', () => {
   it('tells a singer what the lessons lead to, in a singer\'s words', () => {
     for (const progress of [undefined, [], rowsOf(VOICE_COURSE, 0)]) {
       const entry = courseEntry(progress, VOICE_COURSE)
-      expect(entry.line).toBe(`${total} short lessons, from finding your easy notes to singing your first whole song. Open them any time.`)
+      expect(entry.line).toBe(`${total} short lessons, from finding your easy notes to singing whole songs with their words. Open them any time.`)
+      // Not "your first whole song" as where the course ends: lesson 5 sings a whole song with its words already.
+      expect(entry.line).not.toMatch(/\bfirst\b/)
       expect(entry.action).toBe('Open the lessons')
     }
   })

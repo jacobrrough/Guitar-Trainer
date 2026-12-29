@@ -12,6 +12,7 @@ import { attemptPerformance } from '../../training/performance'
 import type { AttemptResult, Profile, VoiceProfile, VoiceRange } from '../../training/types'
 import { lowerKeyNudge } from '../../training/voicePlan'
 import type { ScoreSummary } from '../play/scoring'
+import { RANGE } from '../voice/rangeFinder'
 import {
   SING_COPY,
   askedLevel,
@@ -235,15 +236,41 @@ describe('the key of a song for one singer', () => {
     expect(keyCard(song('sing-amazing-grace'), { range: starting('lower'), keyNudge: { 'sing-amazing-grace': -3 } }).fits).toBe(false)
   })
 
-  it('the reason sends a singer with starting notes to find their own, and tells one with their own notes that it will wait', () => {
+  it('the reason sends a singer with starting notes to find their own, and tells one with their own notes what opens the song', () => {
     const wide = song('sing-twinkle')
     expect(keyCard(wide, { range: starting('higher') }).reason).toBe(SING_COPY.laterStarting)
     expect(keyCard(wide, {}).reason).toBe(SING_COPY.laterStarting)
     expect(keyCard(wide, { range: measured(50, 57) }).reason).toBe(SING_COPY.laterOwn)
     expect(SING_COPY.laterStarting).toMatch(/My voice/)
-    expect(SING_COPY.laterOwn).not.toMatch(/My voice/)
     // And a song that fits has no reason at all.
     expect(keyCard(wide, { range: measured(45, 59) }).reason).toBeNull()
+  })
+
+  it('"Comes later" says what brings the song: the app never widens easy notes by itself, so it does not say the song "will wait"', () => {
+    // Nothing in the app makes easy notes wider on its own. Finding them again on the My voice page is
+    // the one thing that can, so that is what the reason names.
+    expect(SING_COPY.laterOwn).toBe('You can find your easy notes again on the My voice page whenever you like. When they hold enough notes, this song opens.')
+    expect(SING_COPY.laterOwn).not.toMatch(/will wait|come first/)
+    // Said as an offer, never as something to work at: no word that asks the singer to reach for notes.
+    expect(SING_COPY.laterOwn).not.toMatch(/\b(grow\w*|stretch\w*|reach\w*|try|practi[cs]e|higher|wider|soon|must|should|need to)\b/i)
+    // And it is true: easy notes found again that hold the song open it.
+    const wide = song('sing-twinkle')
+    expect(keyCard(wide, { range: measured(50, 57) }).fits).toBe(false)
+    expect(keyCard(wide, { range: measured(50, 59) }).fits).toBe(true)
+  })
+
+  it('"this song opens" is something the range finder can bring for every song: the widest notes it stores hold them all', () => {
+    // The sentence sends a singer to find their easy notes again. Were one song wider than anything the
+    // finder ever stores, it would send them back for notes the app never keeps.
+    const widest = RANGE.widest
+    for (const low of [36, 43, 48, 55, 60, 86 - widest]) {
+      for (const s of VOCAL_SONGS) expect(keyCard(s, { range: measured(low, low + widest) }).fits, `${s.id} in easy notes from ${low}`).toBe(true)
+    }
+    for (const s of VOCAL_SONGS) expect(songSpan(s).high - songSpan(s).low, s.id).toBeLessThanOrEqual(widest)
+    // And it is said to somebody: the fewest notes the app stores leave songs waiting, with that reason.
+    const waiting = VOCAL_SONGS.filter((s) => !keyCard(s, { range: measured(50, 57) }).fits)
+    expect(waiting.length).toBeGreaterThan(0)
+    for (const s of waiting) expect(keyCard(s, { range: measured(50, 57) }).reason, s.id).toBe(SING_COPY.laterOwn)
   })
 })
 

@@ -572,13 +572,16 @@ export const RANGE_COPY = {
     done: 'Done',
     again: 'Find them again',
     keep: 'Keep the notes I had',
+    /** Where easy notes that are already there are shown to a singer who has not asked to find them (lesson 1, after the set-up). */
+    keepThese: 'Keep these',
     notSaved: 'We could not save your easy notes. Please try once more.',
   },
   lower: 'A bit lower',
   higher: 'A bit higher',
   lowest: 'These are the lowest notes the app can follow.',
   highest: 'These are the highest notes the app can follow.',
-  findAgain: 'Find my range again',
+  // "Easy notes", as on every other screen: a singer is never given the word "range".
+  findAgain: 'Find my easy notes again',
   page: {
     title: 'My voice',
     about: 'The notes that are easy for you, and where your voice is right now.',
@@ -621,4 +624,13 @@ export function edgeLine(range: VoiceRange): string | null {
 export function resultLine(state: FinderState): string {
   if (state.range?.source === 'measured') return RANGE_COPY.result.measured
   return state.measured.hum ? RANGE_COPY.result.aroundEasy : RANGE_COPY.result.chosen
+}
+
+/**
+ * The same sentence for easy notes that were stored before the screen opened (lesson 1 shows the notes
+ * the set-up left). Notes that were picked as a starting point are called starting notes here too;
+ * found or moved by hand, they are simply the notes the app uses.
+ */
+export function knownLine(range: Pick<VoiceRange, 'source'>): string {
+  return range.source === 'default' ? RANGE_COPY.result.chosen : RANGE_COPY.result.measured
 }

@@ -4,6 +4,7 @@ import { findBeatIndex } from '../../../chart/timing'
 import { chartBpm, type Chart, type ChartNote, type VoiceCue, type VoiceJudge } from '../../../chart/types'
 import { freqToMidi } from '../../../music/pitch'
 import type { AttemptResult } from '../../../training/types'
+import { BLEED_STEADY_MAX_LAG_SEC, BLEED_STEADY_SPREAD_SEC, detectSteadyBleed } from '../bleed'
 import type { RunTracker } from '../runTracker'
 import type { FrameOutcome, FrameSettings } from '../scoreFrame'
 import type { GroupStatus, Judgement, ScoreSummary } from '../scoring'
@@ -86,15 +87,25 @@ interface Tracked extends VoiceNoteState {
   /** Sum of the octaves the credited frames were sung in, and how many frames that is. */
   octaves: number
   credited: number
-  /** Song time of the first and the last frame that counted. */
+  /** Song time of the first frame that counted, and of the last one in the note's own time: how far it has been held. */
   first?: number
-  last?: number
+  heldTo?: number
+  /** The longest the note went without a frame that counted, between two frames of its own time (song time): a breath in the middle of it, or a stretch off the note. */
+  hole: number
   /** Seconds near the start that were more than a semitone under the note. */
   under: number
   /** The note's own frames of the last moments, for the steady mean. */
   recent: Array<{ time: number; cents: number; seconds: number }>
   cents: number | null
   reason?: NoteReason
+}
+
+/** The last note of a turn that counted: what an octave written after it is measured from (see `offOctave`). */
+interface Anchor {
+  turn: number
+  midi: number
+  /** Whole octaves from where it is written to where it was sung. */
+  octave: number
 }
 
 interface CueState {
@@ -122,7 +133,8 @@ const noReasons = (): Record<NoteReason, number> => ({ silent: 0, low: 0, high: 
  * the note being sung, else the note before it (the singer is late) or the note after it (early), and
  * what comes from outside a note's own span is capped below anything that makes a hit. That is what
  * keeps one held pitch from paying for two notes, and a flat singer from being credited through the
- * neighbouring notes.
+ * neighbouring notes. Two notes an octave apart are one pitch to a rule that takes any octave, so the
+ * second of them is held to the octave of the first (`offOctave`).
  *
  * The app's own cues (the starting note, the guide's turn of an echo) are in the chart; whatever is
  * heard while one sounds is dropped, because on a bare phone that is the speaker.
@@ -134,11 +146,14 @@ export class VoiceTracker implements RunTracker {
   private readonly judge: VoiceJudge
   private readonly cues: VoiceCue[]
   private readonly perfectWithin: number
-  /** Per note: its bar, whether it lasts a beat or more, whether it lies at the top of the piece. */
+  /** Per note: its bar, whether it lasts a beat or more, whether it lies at the top of the piece, which turn it is sung in. */
   private readonly bars: number[] = []
   private readonly long: boolean[]
   private readonly top: boolean[]
+  private readonly turn: number[]
   private readonly hasBeats: boolean
+  /** Seconds of song time from one beat to the next: the count-in clicks are this far apart. */
+  private readonly beat: number
   /** The microphone's sample rate, asked for when the first frame arrives (see the constructor). */
   private sampleRate: number | (() => number)
   /**
@@ -177,6 +192,12 @@ export class VoiceTracker implements RunTracker {
   private cueHeard: CueState[] = []
   /** Cues that follow another one closely: what sounds before them is the cue before. */
   private cueJoined: boolean[] = []
+  /** Song time of the first frame of the count-in, and of every frame in it that was an attack (see `clicksHeard`). */
+  private countInFrom: number | null = null
+  private countInAttacks: number[] = []
+  /** The last note that counted, in this pass and among the notes left open from the pass before. */
+  private anchor: Anchor | null = null
+  private tailAnchor: Anchor | null = null
   private passes = 0
   private perfects = 0
   private goods = 0
@@ -188,7 +209,11 @@ export class VoiceTracker implements RunTracker {
   private barResolved: number[] = []
   private resolved = 0
   private heardNotes = 0
+  /** For "the key sits too high": the top notes settled and those of them sung under the note, the notes under the top and those of them missed (see `settle`). */
+  private topTotal = 0
   private topMissed = 0
+  private restTotal = 0
+  private restMissed = 0
   private noteCents: number[] = []
   private reasons = noReasons()
   private octaveSum = 0
@@ -206,9 +231,18 @@ export class VoiceTracker implements RunTracker {
     this.perfectWithin = perfectCents(voice.judge)
     this.notes = [...notes].sort((a, b) => a.time - b.time || a.id - b.id)
     const beat = 60 / chartBpm(chart)
+    this.beat = beat
     const highest = this.notes.reduce((m, n) => Math.max(m, n.midi), Number.NEGATIVE_INFINITY)
     this.long = this.notes.map((n) => n.duration >= beat - 1e-6)
     this.top = this.notes.map((n) => n.midi > highest - VOICE.topSemitones)
+    // A turn is what is sung in one go: it ends where a new line begins (a breath) or where the app sings in between.
+    const breaks = [...voice.lineStarts, ...this.cues.map((c) => c.time)]
+    let turn = 0
+    this.turn = this.notes.map((n, i) => {
+      const before = this.notes[i - 1]
+      if (before && breaks.some((t) => t > before.time + 1e-6 && t <= n.time + 1e-6)) turn++
+      return turn
+    })
     this.hasBeats = chart.beats.length > 0
     if (this.hasBeats) {
       for (const n of this.notes) {
@@ -276,6 +310,7 @@ export class VoiceTracker implements RunTracker {
       errors: [],
       octaves: 0,
       credited: 0,
+      hole: 0,
       under: 0,
       recent: [],
       cents: null,
@@ -316,6 +351,10 @@ export class VoiceTracker implements RunTracker {
     this.unreported = []
     this.cueHeard = this.cues.map(() => ({ before: false, seconds: 0 }))
     this.joinCues()
+    this.countInFrom = null
+    this.countInAttacks = []
+    this.anchor = null
+    this.tailAnchor = null
     this.passes = 0
     this.perfects = 0
     this.goods = 0
@@ -327,7 +366,10 @@ export class VoiceTracker implements RunTracker {
     this.barResolved = []
     this.resolved = 0
     this.heardNotes = 0
+    this.topTotal = 0
     this.topMissed = 0
+    this.restTotal = 0
+    this.restMissed = 0
     this.noteCents = []
     this.reasons = noReasons()
     this.octaveSum = 0
@@ -378,7 +420,7 @@ export class VoiceTracker implements RunTracker {
         r.settleAt -= length
         // What it has heard so far moves with it.
         if (r.first !== undefined) r.first -= length
-        if (r.last !== undefined) r.last -= length
+        if (r.heldTo !== undefined) r.heldTo -= length
         open.push(r)
       } else {
         this.settle(r)
@@ -386,6 +428,9 @@ export class VoiceTracker implements RunTracker {
     }
     this.passes++
     this.tail = open
+    // The notes left open are measured from the pass they belong to; the new pass from nothing.
+    this.tailAnchor = this.anchor
+    this.anchor = null
     const before = this.pass
     this.newPass((i) => before[i].inRange)
   }
@@ -441,6 +486,49 @@ export class VoiceTracker implements RunTracker {
     return missed
   }
 
+  /**
+   * By how many octaves a note was sung away from where the note before it puts it; 0 when nothing is
+   * asked. Any octave counts for a note by itself, which is what lets a low voice sing lanes set for a
+   * high one. But a note written a whole number of octaves from the last note that counted in the
+   * same turn is the same note to that rule, and the jump between the two was nothing at all: home,
+   * the octave above, home came out as three notes in tune for a singer who held home and never moved
+   * (every note perfect on the last steps of "Slides" and "Bigger jumps", the steps that end on the
+   * octave). So such a note has to be sung as far from where it is written as the note it is measured
+   * from was: the whole turn an octave down still counts, the octave left out does not.
+   *
+   * Only a note an octave from that one is held to this. A top note reached from any other note may
+   * still be taken down an octave, and a new turn starts free.
+   */
+  private offOctave(r: Tracked, sung: number, anchor: Anchor | null): number {
+    if (!anchor || anchor.turn !== this.turn[r.index]) return 0
+    const written = r.note.midi - anchor.midi
+    return written !== 0 && written % 12 === 0 ? sung - anchor.octave : 0
+  }
+
+  /** The octave a note has been sung in, by the frames that counted for it: whole octaves from where it is written. */
+  private octaveOf(r: Tracked): number {
+    return r.credited ? Math.round(r.octaves / r.credited) + 0 : 0
+  }
+
+  /**
+   * Whether a note still being sung is, so far, an octave from where its turn puts it (`offOctave`).
+   * The screen asks before there is a verdict: the bar of a jump that is not being sung must not fill,
+   * nor the dot be ringed as on the note. The note before it may have no verdict yet either (that
+   * takes a third of a second after its end); where that one has been sung so far then stands in.
+   * Unless it is astray itself: such a note is on its way to a miss, and a miss is not what the next
+   * note is measured from. Home held through home, octave, home left the last home empty until the
+   * octave's miss was told, measured from "home, an octave under the octave".
+   */
+  private astray(r: Tracked): boolean {
+    // A note left open from the pass before is past the line, and is not asked about.
+    if (r.status !== 'pending' || r.credited === 0 || this.pass[r.index] !== r) return false
+    const before = this.pass[r.index - 1]
+    // At most the few notes that are still open are walked back through.
+    const open = before && before.status === 'pending' && before.credited > 0 && !this.astray(before)
+    const anchor = open ? { turn: this.turn[before.index], midi: before.note.midi, octave: this.octaveOf(before) } : this.anchor
+    return this.offOctave(r, this.octaveOf(r), anchor) !== 0
+  }
+
   /** Gives a note its verdict and adds it to the totals. Returns whether it counted. */
   private settle(r: Tracked): boolean {
     const s = this.speed
@@ -451,10 +539,19 @@ export class VoiceTracker implements RunTracker {
     if (r.cents !== null && Math.abs(r.cents) <= band) r.inTune += r.swing
     r.swing = 0
     const heard = r.voiced >= VOICE.silentShare * r.w.judged
-    if (r.inTune >= r.w.need - 1e-9) {
+    const sung = this.octaveOf(r)
+    // A note left open from the pass before is measured from that pass.
+    const old = this.tail.includes(r)
+    const inTune = r.inTune >= r.w.need - 1e-9
+    const off = inTune ? this.offOctave(r, sung, old ? this.tailAnchor : this.anchor) : 0
+    if (inTune && off === 0) {
       r.status = 'hit'
       const share = Math.min(1, r.inTune / r.w.judged)
-      const letGo = !!this.judge.sustain && this.long[r.index] && r.end - (r.last ?? Number.NEGATIVE_INFINITY) > VOICE.sustainGap * s
+      // Let go: before the end, or in the middle and taken up again (a breath). Only looking at the end
+      // made a note with a breath in it perfect on "Hold a note steady", where letting go early was not.
+      // Both are read from the note's own time (see `counted`).
+      const allowed = VOICE.sustainGap * s
+      const letGo = !!this.judge.sustain && this.long[r.index] && (r.end - (r.heldTo ?? Number.NEGATIVE_INFINITY) > allowed || r.hole > allowed)
       const perfect = share >= VOICE.perfectShare && r.cents !== null && Math.abs(r.cents) <= this.perfectWithin && !letGo
       r.judgement = perfect ? 'perfect' : 'good'
       if (r.under >= VOICE.slideSeconds * s) r.reason = 'slid'
@@ -464,13 +561,31 @@ export class VoiceTracker implements RunTracker {
       if (this.streak > this.maxStreak) this.maxStreak = this.streak
       this.announce = r.judgement
       if (r.first !== undefined) this.starts.push(r.first - r.start)
-      this.octaveSum += r.credited ? Math.round(r.octaves / r.credited) : 0
+      this.octaveSum += sung
+      const anchor = { turn: this.turn[r.index], midi: r.note.midi, octave: sung }
+      if (old) this.tailAnchor = anchor
+      else this.anchor = anchor
     } else {
       r.status = 'miss'
-      r.reason = !heard || r.cents === null ? 'silent' : r.cents < -band ? 'low' : r.cents > band ? 'high' : 'unsteady'
+      // On the note, an octave from where the turn puts it: under it or over it by that octave, and
+      // nothing of its bar stays filled.
+      if (off !== 0) r.inTune = 0
+      if (off !== 0) r.reason = off < 0 ? 'low' : 'high'
+      else r.reason = !heard || r.cents === null ? 'silent' : r.cents < -band ? 'low' : r.cents > band ? 'high' : 'unsteady'
       this.misses++
       this.streak = 0
-      if (this.top[r.index] && (r.reason === 'low' || r.reason === 'silent')) this.topMissed++
+    }
+    // What "the key sits too high" is read from. A top note counts towards it only when it was sung
+    // under itself. One that was not heard used to count as well, and then the Coach moved a song down
+    // for a singer the phone could not hear, or who did not sing. And the top three semitones are most
+    // of a narrow tune (10 of the 17 notes of Hot Cross Buns), where a singer flat on every note misses
+    // too: so the notes under the top are counted beside it, for the rule to compare with (`satHigh`).
+    if (this.top[r.index]) {
+      this.topTotal++
+      if (r.status === 'miss' && r.reason === 'low') this.topMissed++
+    } else {
+      this.restTotal++
+      if (r.status === 'miss') this.restMissed++
     }
     if (r.reason) this.reasons[r.reason]++
     if (r.cents !== null) this.noteCents.push(r.cents)
@@ -525,12 +640,35 @@ export class VoiceTracker implements RunTracker {
   }
 
   /**
-   * True when one of the chart's cues was heard through the microphone as only a speaker plays it: on
-   * its pitch, from its start. With the guide switched on that means the guide is being scored (the
-   * player then does not count the run); with the guide off the cues are all there is to hear of the
+   * The clicks of the count-in came back through the microphone, however late: a sound after at least
+   * three of them at one lag (`detectSteadyBleed`). The player's own check asks for the sound within
+   * 0.15 s of the click, which a wireless speaker a quarter of a second behind never is, and the cues
+   * below are told by the sound-delay setting, which such a speaker's owner need not have measured:
+   * the guide alone, 0.2 to 0.4 s late with the setting at its 60 ms, scored every note of a tune.
+   *
+   * What the tracker knows of the count-in is that it is a click a beat and that the run starts a beat
+   * after the last one (Player.tsx, `start`; a test reads those lines there, because nothing else ties
+   * the two). So the clicks are on the beat lines before the start, as far back as frames were heard,
+   * and the lag is measured from those. The sound-delay setting is in the start and in every frame's
+   * time alike, and so is in none of the lags.
+   */
+  private clicksHeard(): boolean {
+    if (this.countInFrom === null) return false
+    const s = this.speed
+    const clicks: number[] = []
+    for (let t = this.origin - this.beat; t >= this.countInFrom - 1e-6; t -= this.beat) clicks.push(t)
+    return detectSteadyBleed(clicks, this.countInAttacks, BLEED_STEADY_SPREAD_SEC * s, BLEED_STEADY_MAX_LAG_SEC * s)
+  }
+
+  /**
+   * True when the app's own sound was heard through the microphone as only a speaker plays it: the
+   * clicks of the count-in at one steady lag (`clicksHeard`), or one of the chart's cues on its pitch,
+   * from its start. With the guide switched on that means the guide is being scored (the player then
+   * does not count the run); with the guide off the click and the cues are all there is to hear of the
    * app, and they are never credited, so the player has no reason to ask.
    */
   ownSoundHeard(): boolean {
+    if (this.clicksHeard()) return true
     const s = this.speed
     return this.cues.some((c, i) => {
       const state = this.cueHeard[i]
@@ -556,13 +694,21 @@ export class VoiceTracker implements RunTracker {
     while (r.recent.length && r.recent[0].time <= h.time - VOICE.vibratoMean) r.recent.shift()
   }
 
-  /** A frame that counts for a note: where it was sung, and when. */
-  private counted(r: Tracked, h: Heard): true {
+  /** A frame that counts for a note: where it was sung, and when. Returns the note. */
+  private counted(r: Tracked, h: Heard): Tracked {
     r.octaves += octavesFrom(h.midi, r.note.midi)
     r.credited++
     r.first ??= h.at
-    r.last = h.at
-    return true
+    // How far the note was held, and the longest it was let go on the way, are read from the frames of
+    // its own time. A moment of it hummed before its time and the note then begun late is a late start,
+    // which is free. And what counts for it after its end is lateness, or the next note on the same
+    // pitch begun early after the breath a song writes between two lines: that is not this note taken
+    // up again, and the breath before it was no hole in it (it cost the note its perfect).
+    if (h.at >= r.start && h.at < r.end) {
+      if (r.heldTo !== undefined) r.hole = Math.max(r.hole, h.at - r.heldTo)
+      r.heldTo = h.at
+    }
+    return r
   }
 
   /**
@@ -576,7 +722,8 @@ export class VoiceTracker implements RunTracker {
     r.outside += add
     // In a rest there is no other note the frame was heard during.
     if (inGap) r.voiced += seconds
-    return this.counted(r, h)
+    this.counted(r, h)
+    return true
   }
 
   /**
@@ -605,16 +752,16 @@ export class VoiceTracker implements RunTracker {
     return since > 0 && since <= 2.5 * this.hop && Math.abs(centsFrom(h.midi, last.midi)) <= VOICE.steadyRate * since
   }
 
-  /** Gives one heard frame to the note it counts for, if any. Returns whether it counted. */
-  private credit(h: Heard): boolean {
-    if (!this.held(h)) return false
+  /** Gives one heard frame to the note it counts for, if any. Returns that note. */
+  private credit(h: Heard): Tracked | null {
+    if (!this.held(h)) return null
     const s = this.speed
     const t = h.at
     const seconds = h.seconds * s
     this.noteCue(h, seconds)
     // A frame that belongs to the end of the pass before is where that pass's cues were.
     const earlier = this.tail.length > 0 && this.range !== null && t < this.range.from
-    if (this.muted(earlier && this.range ? t + this.range.to - this.range.from : t)) return false
+    if (this.muted(earlier && this.range ? t + this.range.to - this.range.from : t)) return null
     const i = this.indexAt(t)
     const here = i >= 0 ? this.open[i] : undefined
     const holder = here && t < here.end ? here : undefined
@@ -635,14 +782,14 @@ export class VoiceTracker implements RunTracker {
         return this.counted(holder, h)
       }
     }
-    if (takes(before) && t <= before.end + before.w.late && this.fromOutside(before, h, seconds, !holder)) return true
-    if (takes(after) && t >= after.start - after.w.early && this.fromOutside(after, h, seconds, !holder)) return true
+    if (takes(before) && t <= before.end + before.w.late && this.fromOutside(before, h, seconds, !holder)) return before
+    if (takes(after) && t >= after.start - after.w.early && this.fromOutside(after, h, seconds, !holder)) return after
     if (takes(holder)) {
       // Sung during the note and not on it: this is what "under the note" or "over the note" is read from.
       if (t >= holder.start + holder.w.onsetSkip) holder.errors.push(cents)
       this.remember(holder, h, cents)
     }
-    return false
+    return null
   }
 
   /** The pitch for the dot on screen: the middle one of the last three heard, as the guitar side smooths its indicator. */
@@ -668,7 +815,12 @@ export class VoiceTracker implements RunTracker {
     const isAttack = this.jump.push(frame.rms)
     if (songTime !== null) {
       if (songTime >= this.origin) this.begun = true
-      else if (!this.begun) this.floor.add(frame.rms)
+      else if (!this.begun) {
+        this.floor.add(frame.rms)
+        // The count-in: when it began, and what jumped in level during it (see `clicksHeard`).
+        this.countInFrom ??= songTime
+        if (isAttack) this.countInAttacks.push(songTime)
+      }
     }
     this.ear.gate = this.floor.gate
     const midi = this.show(isVoiced(frame, this.ear.gate) ? freqToMidi(frame.freq, VOICE.a4) : null)
@@ -676,7 +828,9 @@ export class VoiceTracker implements RunTracker {
     let matches = false
     // The pitch a frame reports is that of the middle of its window.
     for (const h of this.ear.listen(frame, songTime - this.centre * this.speed, VOICE.a4)) {
-      if (this.credit(h)) matches = true
+      const r = this.credit(h)
+      // On a note, unless it is the note before again where its octave is written (see `astray`).
+      if (r && !this.astray(r)) matches = true
     }
     this.lastSongTime = songTime
     // The frames are what a verdict rests on, so they settle notes too; the clock may be held up.
@@ -696,9 +850,9 @@ export class VoiceTracker implements RunTracker {
     return {
       status: r.status,
       judgement: r.judgement,
-      share: Math.min(1, (r.inTune + r.swing) / r.w.judged),
+      share: this.astray(r) ? 0 : Math.min(1, (r.inTune + r.swing) / r.w.judged),
       cents: r.cents,
-      octave: r.credited ? Math.round(r.octaves / r.credited) + 0 : 0,
+      octave: this.octaveOf(r),
       reason: r.reason,
     }
   }
@@ -758,7 +912,7 @@ export class VoiceTracker implements RunTracker {
       playedTempo: opts.playedTempo,
       targetTempo: opts.targetTempo,
       speed: opts.speed,
-      voice: { medianCents: median(this.noteCents), topMissed: this.topMissed },
+      voice: { medianCents: median(this.noteCents), topMissed: this.topMissed, topTotal: this.topTotal, restTotal: this.restTotal, restMissed: this.restMissed },
     }
     if (this.hasBeats && this.notes.length > 0) result.perBar = this.perBar()
     return result

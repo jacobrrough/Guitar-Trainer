@@ -362,6 +362,8 @@ describe('advice for a singer', () => {
   const textOf = (r: Recommendation | undefined) => `${r?.title} ${r?.reason}`
   /** The singer, with one skill standing on a given step of its ladder. */
   const reached = (def: SkillDef, step: number): LearnerModel => ({ ...singer, skills: { ...singer.skills, [def.id]: st(def.id, { step, tempoCeiling: 60 }) } })
+  /** The singer, with one tempo skill sung cleanly up to a given tempo. */
+  const paced = (def: SkillDef, tempoCeiling: number): LearnerModel => ({ ...singer, skills: { ...singer.skills, [def.id]: st(def.id, { tempoCeiling }) } })
   const song = (level: number, accuracy: number, when = NOW - 1000, over: Partial<Attempt> = {}) => at({ kind: 'song', songId: 7, level, accuracy, at: when, ...over })
   const flat = (def: SkillDef) => Array.from({ length: 10 }, (_, i) => at({ skillId: def.id, at: NOW - (20 - i * 2) * DAY, ratingAfter: 50 + (i % 2) * 0.1, accuracy: 0.8, playedTempo: 60 }))
   const notPassed = (def: SkillDef, targetTempo = 60) => twiceOn({ kind: 'test', skillId: def.id, perfects: 3, goods: 0, misses: 7, accuracy: 0.3, targetTempo, playedTempo: targetTempo })
@@ -392,8 +394,10 @@ describe('advice for a singer', () => {
     expect(find(advice([song(0, 0.5), song(0, 0.5, NOW - DAY)]), 'song-slow-down')).toBeUndefined()
     const back = find(advice([song(3, 0.5), song(3, 0.6, NOW - DAY)]), 'song-slow-down')
     expect(back?.action).toEqual({ type: 'song', songId: 7, level: 2, speed: 1 })
-    expect(textOf(back)).toContain('level 3')
-    expect(textOf(back)).not.toMatch(/slow|fast|speed|miss/i)
+    // The levels by the names the song page gives them, never by a number.
+    expect(back?.title).toBe('"In tune" was hard twice: going back to "Whole tune".')
+    expect(back?.reason).toBe('Song: "In tune" was hard two times in a row. The level before it will feel better.')
+    expect(textOf(back)).not.toMatch(/slow|fast|speed|miss|level \d/i)
     // No loop of the weak bars at 85 % speed either.
     const weak = advice([song(2, 0.8, NOW - 1000, { perBar: [0.9, 0.5, 0.5, 0.9] })])
     expect(find(weak, 'song-loop-weak-bars')).toBeUndefined()
@@ -409,10 +413,12 @@ describe('advice for a singer', () => {
   })
 
   it('never proposes a tempo under the floor of a skill, in any card', () => {
-    // Two hard rounds at 56: nine tenths of that would be 50.
-    const easier = find(advice(twice({ skillId: stepwise.id, accuracy: 0.4, playedTempo: 56 })), 'fallback-density')
+    // Two hard rounds at 56: nine tenths of that would be 50. (They were the only rounds so far, so the
+    // tempo sung cleanly is eight tenths of them and the next exercise starts at the floor.)
+    const easier = find(advice(twice({ skillId: stepwise.id, accuracy: 0.4, playedTempo: 56 }), { model: paced(stepwise, 45) }), 'fallback-density')
     expect(easier?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 54 })
-    expect(textOf(easier)).toContain('54 bpm')
+    // The card itself names no number: a singer is told the pace gets calmer, not what it is.
+    expect(easier?.title).toBe('Step up and down: a calmer pace next time.')
     // At the floor there is nothing slower to offer: the same tempo again, after listening.
     const floor = find(advice(twice({ skillId: stepwise.id, accuracy: 0.4, playedTempo: 54 })), 'fallback-density')
     expect(floor?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 54 })
@@ -422,11 +428,13 @@ describe('advice for a singer', () => {
     expect(find(advice(notPassed(five)), 'test-failed-prereq')?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 54 })
     // A plateau: eight tenths of 60 would be 48.
     expect(find(advice(flat(stepwise)), 'plateau')?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 54 })
-    // Nothing written on any of these cards names a tempo under the floor either.
+    // Nothing written on any of these cards names a tempo at all, and no action carries one under the floor.
     const cards = [twice({ skillId: stepwise.id, accuracy: 0.4, playedTempo: 56 }), twice({ skillId: stepwise.id, accuracy: 0.4, playedTempo: 54 }), notPassed(stepwise), notPassed(five), flat(stepwise)].flatMap((a) => advice(a))
-    const named = cards.flatMap((r) => [...textOf(r).matchAll(/(\d+) bpm/g)].map((m) => Number(m[1])))
-    expect(named.length).toBeGreaterThan(0)
-    expect(Math.min(...named)).toBeGreaterThanOrEqual(54)
+    expect(cards.length).toBeGreaterThanOrEqual(5)
+    for (const r of cards) expect(textOf(r), r.id).not.toMatch(/\d+ bpm|bpm/)
+    const tempos = cards.flatMap((r) => (r.action && 'tempo' in r.action && typeof r.action.tempo === 'number' ? [r.action.tempo] : []))
+    expect(tempos.length).toBeGreaterThanOrEqual(5)
+    expect(Math.min(...tempos)).toBeGreaterThanOrEqual(54)
     // The floor belongs to the skill, so it holds in the built-in advice as well.
     expect(find(recommendations(sung(twice({ skillId: stepwise.id, accuracy: 0.4, playedTempo: 56 }))), 'fallback-density')?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 54 })
     // A skill without one is as before: 30 is the least any card names.
@@ -515,14 +523,140 @@ describe('advice for a singer', () => {
     expect(find(off(twice({ skillId: stepwise.id, playedTempo: 60 })), 'tempo-ratchet')).toBeDefined()
   })
 
-  it('a tempo skill keeps its tempo cards, in words for a singer', () => {
+  it('a tempo skill keeps its cards, in words for a singer: what comes next, and no number', () => {
     const up = find(advice(twice({ skillId: stepwise.id, playedTempo: 60 })), 'tempo-ratchet')
-    expect(up?.title).toBe('Step up and down now clean at 60 bpm.')
-    expect(up?.reason).toContain('Next: 63 bpm.')
+    expect(up?.title).toBe('Step up and down: two clean rounds in a row.')
+    expect(up?.reason).toBe('Next it goes a little quicker.')
     expect(up?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 63 })
-    const there = find(advice(twice({ skillId: stepwise.id, playedTempo: 88 })), 'tempo-ratchet')
-    expect(there?.reason).not.toMatch(/Next:/)
+    const there = find(advice(twice({ skillId: stepwise.id, playedTempo: 88 }), { model: paced(stepwise, 84) }), 'tempo-ratchet')
+    expect(there?.reason).toBe('That is as quick as this exercise gets: a few more clean rounds there and it is done.')
     expect(there?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 88 })
+    // A check that went well: the same promise, and the same silence about numbers.
+    const check = find(advice([at({ kind: 'test', skillId: stepwise.id, targetTempo: 60, playedTempo: 60 })]), 'test-passed-target-up')
+    expect(check?.title).toBe('Step up and down: your check went well.')
+    expect(check?.reason).toBe('Next it goes a little quicker.')
+    expect(check?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 66 })
+    for (const card of [up, there, check]) expect(textOf(card)).not.toMatch(/bpm|\d|→/)
+    // The guitar's cards for the same rounds name the tempo, letter for letter as before.
+    expect(find(recommendations(sung(twice({ skillId: stepwise.id, playedTempo: 60 }))), 'tempo-ratchet')?.title).toBe('Step up and down now clean at 60 bpm.')
+    expect(find(recommendations(sung([at({ kind: 'test', skillId: stepwise.id, targetTempo: 60, playedTempo: 60 })])), 'test-passed-target-up')?.title).toBe('Step up and down: 60 → 66 bpm.')
+  })
+
+  it('a round card speaks from the two rounds sung last, whatever block they were in, and goes once the singer is past it', () => {
+    const clean = (kind: Attempt['kind'], when: number, playedTempo: number) => at({ kind, skillId: stepwise.id, playedTempo, at: when })
+    // Two clean rounds of the main exercise at 72 a week ago; since then the daily warm-up has reached 88.
+    // The card used to say "now clean at 72 bpm. Next: 76 bpm" for ten days.
+    const old = [clean('practice', NOW - 7 * DAY, 72), clean('practice', NOW - 7 * DAY - 5000, 72)]
+    const since = [clean('warmup', NOW - 1000, 79), clean('warmup', NOW - 5000, 79)]
+    expect(find(advice([...since, ...old], { model: paced(stepwise, 88) }), 'tempo-ratchet')).toBeUndefined()
+    expect(find(advice(old, { model: paced(stepwise, 88) }), 'tempo-ratchet')).toBeUndefined()
+    // Two clean rounds that are the fastest so far do get the card, in a warm-up or a recap as in the main exercise.
+    for (const kind of ['practice', 'warmup', 'review'] as const) {
+      const card = find(advice([clean(kind, NOW - 1000, 72), clean(kind, NOW - 5000, 72)], { model: paced(stepwise, 72) }), 'tempo-ratchet')
+      expect(card?.title, kind).toBe('Step up and down: two clean rounds in a row.')
+      expect(card?.action, kind).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 76 })
+    }
+    // Two hard rounds in the warm-up are the latest news too. A warm-up never lowers the tempo practice
+    // starts from, so the next exercise is no calmer and the card does not say it is.
+    const hard = [at({ kind: 'warmup', skillId: stepwise.id, accuracy: 0.4, playedTempo: 70 }), at({ kind: 'warmup', skillId: stepwise.id, accuracy: 0.4, playedTempo: 70, at: NOW - 5000 }), ...old]
+    expect(find(advice(hard, { model: paced(stepwise, 72) }), 'fallback-density')?.title).toBe('Step up and down: listen first, then once more.')
+    expect(find(advice(hard, { model: paced(stepwise, 72) }), 'tempo-ratchet')).toBeUndefined()
+    // A step skill as well: the warm-up, one step under the step reached, says what comes next.
+    const warm = twice(onStep(hold, 1, { kind: 'warmup' }))
+    expect(find(advice(warm, { model: reached(hold, 2) }), 'step-ratchet')?.reason).toBe('Next comes: 8 beats.')
+    // The guitar's card is worked out as it always was: from the main exercise alone, whatever came since.
+    expect(find(recommendations(sung([...since, ...old], { model: paced(stepwise, 88) })), 'tempo-ratchet')?.title).toBe('Step up and down now clean at 72 bpm.')
+  })
+
+  it('says "a calmer pace next time" only where the next exercise is calmer than the rounds that were hard', () => {
+    const hard = (playedTempo: number, kind: Attempt['kind'] = 'practice') => [at({ kind, skillId: stepwise.id, accuracy: 0.4, playedTempo }), at({ kind, skillId: stepwise.id, accuracy: 0.4, playedTempo, at: NOW - 5000 })]
+    const card = (attempts: Attempt[], tempoCeiling: number) => find(advice(attempts, { model: paced(stepwise, tempoCeiling) }), 'fallback-density')
+    // The next exercise starts a little above the tempo sung cleanly so far. Clean rounds at 66 earlier in
+    // the block, then two hard ones at 69: tomorrow starts at 69 again. The card used to promise a calmer
+    // pace all the same; now it gives the advice that is true of any next round.
+    const same = card(hard(69), 66)
+    expect(same?.title).toBe('Step up and down: listen first, then once more.')
+    expect(same?.reason).toBe('The last two rounds were hard. Hearing it first makes the next round easier.')
+    // The offer behind the card is unchanged.
+    expect(same?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 62 })
+    // Nothing clean among the last rounds: the tempo sung cleanly has come down, and so does the next exercise.
+    const down = card(hard(69), 55)
+    expect(down?.title).toBe('Step up and down: a calmer pace next time.')
+    expect(down?.reason).toBe('The last two rounds were hard. A calmer pace gives you time to hear each note.')
+    // One beat under the hard rounds is calmer; the same tempo is not.
+    expect(card(hard(64), 60)?.title).toMatch(/a calmer pace next time/)
+    expect(card(hard(63), 60)?.title).toMatch(/listen first/)
+    // A skill with no clean tempo yet starts where everyone starts (60), and never above what the exercise aims for (88).
+    expect(card(hard(62), 0)?.title).toMatch(/a calmer pace next time/)
+    expect(card(hard(60), 0)?.title).toMatch(/listen first/)
+    expect(card(hard(90), 120)?.title).toMatch(/a calmer pace next time/)
+    // The guitar's card is the one it always was, whatever the next exercise will be.
+    expect(find(recommendations(sung(hard(69), { model: paced(stepwise, 66) })), 'fallback-density')?.title).toBe('Back to quarters at 62 bpm, then eighths.')
+  })
+
+  it('the card about a check that went well goes once the skill has been sung since, and is not shown where nothing gets quicker', () => {
+    const check = at({ kind: 'test', skillId: stepwise.id, targetTempo: 66, playedTempo: 66, at: NOW - 3 * DAY })
+    expect(find(advice([check], { model: paced(stepwise, 66) }), 'test-passed-target-up')).toBeDefined()
+    // Sung since, in any block: the round cards speak now. (It used to name "66 → 73" beside a tempo of 94.)
+    for (const kind of ['practice', 'warmup', 'review'] as const) {
+      const later = at({ kind, skillId: stepwise.id, playedTempo: 70, accuracy: 0.8, at: NOW - DAY })
+      expect(find(advice([later, check], { model: paced(stepwise, 80) }), 'test-passed-target-up'), kind).toBeUndefined()
+    }
+    // Another skill sung since says nothing about this one.
+    expect(find(advice([at({ skillId: five.id, playedTempo: 60, at: NOW - DAY }), check], { model: paced(stepwise, 66) }), 'test-passed-target-up')).toBeDefined()
+    // A skill never practised, passed with every note only just in tune: its first exercise starts where the check was, so nothing is promised.
+    const first = at({ kind: 'test', skillId: stepwise.id, targetTempo: 60, playedTempo: 60, perfects: 0, goods: 10, accuracy: 0.8 })
+    expect(find(advice([first], { model: paced(stepwise, 0) }), 'test-passed-target-up')).toBeUndefined()
+    // The same for a ladder: old news once the exercise has been sung again.
+    const onLadder = at(onStep(hold, 1, { kind: 'test', at: NOW - 3 * DAY }))
+    expect(find(advice([onLadder]), 'test-passed-step-up')).toBeDefined()
+    expect(find(advice([at(onStep(hold, 1, { at: NOW - DAY, accuracy: 0.8 })), onLadder]), 'test-passed-step-up')).toBeUndefined()
+    // The guitar's card stays as it was, also after later rounds.
+    const later = at({ skillId: stepwise.id, playedTempo: 70, accuracy: 0.8, at: NOW - DAY })
+    expect(find(recommendations(sung([later, check], { model: paced(stepwise, 80) })), 'test-passed-target-up')?.title).toBe('Step up and down: 66 → 73 bpm.')
+  })
+
+  it('after two checks that did not go well, says what was seen and offers the exercise, and promises no plan', () => {
+    const under = find(advice(notPassed(five)), 'test-failed-prereq')
+    expect(under?.title).toBe('Five notes up and back was not there yet in two checks.')
+    expect(under?.reason).toBe('It builds on Step up and down. A few rounds of that often help.')
+    expect(under?.action).toEqual({ type: 'practice', skillId: 'voice.pitch.steps', tempo: 54 })
+    const itself = find(advice(notPassed(stepwise)), 'test-failed-prereq')
+    expect(itself?.title).toBe('Step up and down was not there yet in two checks.')
+    expect(itself?.reason).toBe('A few unhurried rounds of it often help.')
+    // Nothing the Coach does not do: no plan is changed for it, so none is announced.
+    for (const card of [under, itself, find(advice(notPassed(hold)), 'test-failed-prereq')]) expect(textOf(card)).not.toMatch(/we will|we go back|build it up|bpm/i)
+    // Old news once the skill has been sung cleanly since.
+    const since = at({ skillId: five.id, playedTempo: 60, accuracy: 0.9, at: NOW - 500 })
+    expect(find(advice([since, ...notPassed(five)]), 'test-failed-prereq')).toBeUndefined()
+    expect(find(advice([{ ...since, accuracy: 0.7 }, ...notPassed(five)]), 'test-failed-prereq')).toBeDefined()
+    // The guitar's sentence is the guitar's, and stands whatever was played since.
+    const missed = { kind: 'test' as const, skillId: 'chord.power', perfects: 3, goods: 0, misses: 7, accuracy: 0.3, targetTempo: 100 }
+    const played = at({ skillId: 'chord.power', accuracy: 0.95, at: NOW - 500 })
+    expect(find(recommendations(ctx([played, at(missed), at({ ...missed, at: NOW - DAY })])), 'test-failed-prereq')?.title).toBe('We’ll build this from the Downstroke drill drill.')
+  })
+
+  it('on a plateau says so, kindly, and promises no week the Coach does not plan', () => {
+    for (const plateauStep of [0, 1, 2, 3]) {
+      const stuck: LearnerModel = { ...singer, skills: { ...singer.skills, 'voice.pitch.steps': st('voice.pitch.steps', { tempoCeiling: 60, plateauStep }) } }
+      const card = find(advice(flat(stepwise), { model: stuck }), 'plateau')
+      expect(card?.title, `step ${plateauStep}`).toBe('Step up and down has stayed the same for 3 weeks.')
+      expect(card?.reason, `step ${plateauStep}`).toBe('That happens to everyone. A few easy rounds on it often get things moving again.')
+    }
+    // "A gentler week, with more rounds" was promised and never planned: nothing in the planner reads a plateau.
+    expect(textOf(find(advice(flat(hold)), 'plateau'))).not.toMatch(/week,|more rounds|different version|rest from/i)
+    expect(find(advice(flat(hold)), 'plateau')?.title).toBe('Hold a note steady has stayed the same for 3 weeks.')
+  })
+
+  it('names a level of a song the way the song page does, and "unlocks" nothing: every level can be chosen from the first day', () => {
+    const up = find(advice([song(3, 0.93)]), 'song-level-up')
+    expect(up?.title).toBe('Song: "In tune" went well.')
+    expect(up?.reason).toBe('Next comes "Hold the long notes". "In tune" will come back now and then, so it stays fresh.')
+    expect(up?.action).toEqual({ type: 'song', songId: 7, level: 4, speed: 1 })
+    expect(find(advice([song(0, 0.95)]), 'song-level-up')?.title).toBe('Song: "Echo each line" went well.')
+    expect(textOf(up)).not.toMatch(/unlock|level \d/i)
+    // The guitar's levels are locked until they are earned, and are numbered: its card is as it was.
+    expect(find(recommendations(ctx([song(3, 0.93)])), 'song-level-up')?.title).toBe('Level 5 unlocked.')
   })
 
   it('judges a check by the pass mark of the instrument: 84 % with a loose beat passes a sung check, not a played one', () => {
@@ -543,14 +677,15 @@ describe('advice for a singer', () => {
   })
 
   it('every card a singer can get is in plain words for a singer', () => {
-    const NOT_FOR_A_SINGER = /\b(play|played|playing|guitar|strings?|fingers?|hands?|louder|wrong|failed|rating|reps?|latency|recalibrate|interface|quarters|eighths|tests?|film|technique|slow|slower|faster)\b|% speed/i
+    // No tempo in numbers, no level "unlocked" (a singer can choose any level from the first day), no level by number.
+    const NOT_FOR_A_SINGER = /\b(play|played|playing|guitar|strings?|fingers?|hands?|louder|wrong|failed|rating|reps?|latency|recalibrate|interface|quarters|eighths|tests?|film|technique|slow|slower|faster|bpm|unlock\w*|level \d)\b|% speed|→/i
     const cases: [Attempt[], Partial<RecommendContext>?][] = [
       [[song(3, 0.93)]],
       [[song(5, 0.95)]],
       [[song(3, 0.5), song(3, 0.6, NOW - DAY)]],
       [[song(2, 0.8, NOW - 1000, { perBar: [0.9, 0.5, 0.5, 0.9] })]],
       [twice({ skillId: stepwise.id, playedTempo: 60 })],
-      [twice({ skillId: stepwise.id, playedTempo: 88 })],
+      [twice({ skillId: stepwise.id, playedTempo: 88 }), { model: paced(stepwise, 84) }],
       [twice({ skillId: stepwise.id, accuracy: 0.4, playedTempo: 70 })],
       [twice({ skillId: stepwise.id, accuracy: 0.4, playedTempo: 54 })],
       [twice(onStep(hold, 1))],
@@ -579,12 +714,5 @@ describe('advice for a singer', () => {
     expect([...ids].sort()).toEqual(
       ['comeback', 'fallback-density', 'mic-coverage', 'plateau', 'play-music', 'song-level-up', 'song-slow-down', 'song-top-level', 'step-fallback', 'step-ratchet', 'tempo-ratchet', 'test-failed-prereq', 'test-passed-step-up', 'test-passed-target-up'],
     )
-    // The plateau steps beyond the first have words of their own too.
-    for (const plateauStep of [1, 2, 3]) {
-      const stuck: LearnerModel = { ...singer, skills: { ...singer.skills, 'voice.pitch.steps': st('voice.pitch.steps', { tempoCeiling: 60, plateauStep }) } }
-      const card = find(advice(flat(stepwise), { model: stuck }), 'plateau')
-      expect(card, `step ${plateauStep}`).toBeDefined()
-      expect(textOf(card)).not.toMatch(NOT_FOR_A_SINGER)
-    }
   })
 })

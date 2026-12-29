@@ -9,7 +9,9 @@ import type { SkillState } from '../../training/types'
 import { loadVoiceProfile, saveVoiceRange } from '../../training/voiceProfile'
 import { DataSection } from './DataSection'
 import { ImportConfirm } from './ImportConfirm'
+import { setUpDoor } from '../onboarding/wizardState'
 import {
+  IMPORT_DONE_FOR_SET_UP,
   IMPORT_NOTE,
   RESET_SCOPES,
   RESET_WARNING,
@@ -17,10 +19,12 @@ import {
   backupSaved,
   exportNote,
   importFlow,
+  importMayEndInSetUp,
   importNote,
   importWarning,
   resetDone,
   resetLabel,
+  resetMayEndInSetUp,
   resetSide,
   resetWarning,
   type BackupContents,
@@ -389,6 +393,85 @@ describe('what each reset warns of is what it then removes', () => {
       await resetTrainingData(resetSide(scope))
       expect(await db.songs.count()).toBe(1)
     }
+  })
+
+  describe('the practice history a song row holds', () => {
+    const best = { level: 1, score: 1700, accuracy: 1, maxStreak: 17, perfects: 17, goods: 0, misses: 0, speed: 1, date: 5 }
+    const SUNG_FOUR_TIMES = { bestScores: { '1': best }, playCount: 4, lastLevel: 6, lastSpeed: 1 }
+    const held = async (title: string) => {
+      const { bestScores, playCount, lastLevel } = (await db.songs.where('title').equals(title).first())!
+      return { best: Object.keys(bestScores), playCount, lastLevel }
+    }
+
+    beforeEach(async () => {
+      await db.songs.bulkAdd([
+        { title: 'Hot Cross Buns', instrument: 'voice', builtinId: 'sing-hot-cross-buns', ...SUNG_FOUR_TIMES },
+        { title: 'Ode to Joy', builtinId: 'ode-to-joy', ...SUNG_FOUR_TIMES },
+      ] as unknown as SongRecord[])
+    })
+
+    it.each([['voice' as const], ['both' as const], [undefined]])('reset %s: "practice history" covers what a sung song remembers, so a song to sing starts again as new', async (scope) => {
+      expect(resetWarning(scope)).toMatch(/practice history/)
+      await resetTrainingData(resetSide(scope))
+      expect(await held('Hot Cross Buns')).toEqual({ best: [], playCount: 0, lastLevel: null })
+      // "Your songs are kept": the rows are all there, and a guitar song with everything it remembered.
+      expect(await db.songs.count()).toBe(3)
+      expect(await held('Ode to Joy')).toEqual({ best: ['1'], playCount: 4, lastLevel: 6 })
+    })
+
+    it('reset guitar: "Your singing is not touched" holds for the sung songs too', async () => {
+      await resetTrainingData(resetSide('guitar'))
+      expect(await held('Hot Cross Buns')).toEqual({ best: ['1'], playCount: 4, lastLevel: 6 })
+      expect(await held('Ode to Joy')).toEqual({ best: ['1'], playCount: 4, lastLevel: 6 })
+    })
+  })
+})
+
+/**
+ * With the singing side showing, an action that takes the singer away is followed at once by the shell
+ * sending the learner to the singing set-up. The screen that did it is gone before its line can be
+ * read, so the line is handed to the set-up (see `leaveSetUpNotice`).
+ */
+describe('a reset or an import that ends on the singing set-up', () => {
+  it('a reset of singing or of both, made while the singing side is showing', () => {
+    expect(resetMayEndInSetUp('voice', 'voice')).toBe(true)
+    expect(resetMayEndInSetUp('both', 'voice')).toBe(true)
+    expect(resetMayEndInSetUp(undefined, 'voice')).toBe(true)
+  })
+
+  it('not a reset of the guitar, and nothing at all while the guitar is showing: that screen stays, and shows its own line', () => {
+    expect(resetMayEndInSetUp('guitar', 'voice')).toBe(false)
+    for (const scope of [...RESET_SCOPES, undefined]) expect(resetMayEndInSetUp(scope, 'guitar')).toBe(false)
+  })
+
+  it('says so exactly when the shell then sends a singer who was set up to the set-up', async () => {
+    for (const showing of ['voice', 'guitar'] as const) {
+      for (const scope of [...RESET_SCOPES, undefined]) {
+        await freshDevice()
+        await guitarist(70)
+        await singer('lower', 60)
+        const at = { voiceOn: true, instrument: showing, pathname: '/settings' }
+        expect(setUpDoor(at, await db.profile.get(2))).toBe('open')
+        await resetTrainingData(resetSide(scope))
+        const door = setUpDoor(at, (await db.profile.get(2)) ?? {})
+        expect(door === 'set-up', `${showing} showing, reset ${scope}`).toBe(resetMayEndInSetUp(scope, showing))
+      }
+    }
+  })
+
+  it('an import made while the singing side is showing may, unless the file is a guitar backup, which leaves the singer', () => {
+    expect(importMayEndInSetUp(NO_SINGER, 'voice')).toBe(true)
+    expect(importMayEndInSetUp(BOTH, 'voice')).toBe(true)
+    expect(importMayEndInSetUp(GUITAR_BACKUP, 'voice')).toBe(false)
+    // A file that could not be looked at: its import says what is the matter, and nobody is sent anywhere.
+    expect(importMayEndInSetUp(null, 'voice')).toBe(false)
+    expect(importMayEndInSetUp(undefined, 'voice')).toBe(false)
+    for (const backup of [NO_SINGER, BOTH, GUITAR_BACKUP, null]) expect(importMayEndInSetUp(backup, 'guitar')).toBe(false)
+  })
+
+  it('the line an import leaves there is plain: no count of attempts or ratings on the first screen of a set-up', () => {
+    expect(IMPORT_DONE_FOR_SET_UP).toBe('Your backup was loaded.')
+    expect(IMPORT_DONE_FOR_SET_UP).not.toMatch(/\d|rating|attempt/i)
   })
 })
 

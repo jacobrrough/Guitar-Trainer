@@ -20,6 +20,10 @@ export const BUILD_ID: string = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ 
  * Screens on which a reload would interrupt something: playing, a lesson, the set-up, tuning, a test.
  * And for a singer: a song being sung, "My voice" (the range finder may be listening, and its steps
  * are not in the address) and the hidden check of the singing side.
+ *
+ * The three singing screens are known whatever the letter case: the router opens them for '/RANGE' as
+ * for '/range', and an update must not reload a range finder because its address was typed in capitals.
+ * The guitar's are matched as they always were.
  */
 const BUSY_ROUTES = [
   /^#\/play\//,
@@ -28,9 +32,9 @@ const BUSY_ROUTES = [
   /^#\/test\//,
   /^#\/start(\b|$)/,
   /^#\/tune($|[/?])/,
-  /^#\/sing\//,
-  /^#\/range($|[/?])/,
-  /^#\/voice-check($|[/?])/,
+  /^#\/sing\//i,
+  /^#\/range($|[/?])/i,
+  /^#\/voice-check($|[/?])/i,
 ]
 
 export function isBusyRoute(hash: string): boolean {

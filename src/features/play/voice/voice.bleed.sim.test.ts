@@ -9,11 +9,18 @@
  * - the cues: every cue of the chart that comes back on time and on pitch (`ownSoundHeard`), for the
  *   runs in which the count-in could not tell (no count-in, or the headphones came out later).
  *
- * A plain test run plays every scene once, at one of the two rates, which take turns (about twenty
- * seconds). FULL_SIM=1 plays each at both rates, with the speaker loud, half as loud and faint in the
- * microphone, and with the latency setting off both ways, and the bare speaker once more where the
- * microphone runs at 16 or 24 kHz (about fifty seconds). Run that after any change to the tracker's
- * attack flag or to its rule for its own cues.
+ * Both of those ask for the app's sound within 0.15 s of where it is expected, and a wireless speaker
+ * is a quarter of a second behind. So the tracker listens to the count-in as well, for a sound after
+ * the clicks at one steady lag, however long (`detectSteadyBleed`, also behind `ownSoundHeard`): the
+ * scenes under "a speaker that is late" play that, and the learner who makes sounds of their own
+ * during the count-in.
+ *
+ * A plain test run plays every scene once, at one of the two rates, which take turns (under half a
+ * minute). FULL_SIM=1 plays each at both rates, with the speaker loud, half as loud and faint in the
+ * microphone, with the latency setting off both ways, the late speaker from 0.2 to 0.4 s behind (and
+ * the faint late one, which is where the count-in stops telling), and the bare speaker once more where
+ * the microphone runs at 16 or 24 kHz (about a minute and a half). Run that after any change to the
+ * tracker's attack flag or to its rules for its own sound.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { renderDrums } from '../../../audio/synth'
@@ -143,16 +150,21 @@ interface Scene {
   sung?: SungNote[]
   /** Seconds the latency setting is off by (positive: larger than the delay really is). Default 0: matched. */
   settingOff?: number
+  /** Seconds from the speaker to the detector. Default `DEVICE`, a phone's own speaker; a wireless one is a quarter of a second. */
+  delay?: number
 }
 
 interface Outcome {
   run: VoiceSimulationResult
   /** What the player's count-in check says: its own clicks were followed by attacks in the microphone. */
   clicksHeard: boolean
+  /** When the four clicks of the count-in were played, on the song's clock (all before 0). */
+  clicks: number[]
 }
 
-/** One run as the phone hears it: the count-in, then the song, the speaker's sound arriving `DEVICE` late. */
+/** One run as the phone hears it: the count-in, then the song, the speaker's sound arriving `DEVICE` late (or `scene.delay`). */
 function play(p: Piece, sampleRate: number, scene: Scene): Outcome {
+  const delay = scene.delay ?? DEVICE
   const intro = countIn(p.bpm, sampleRate)
   const lead = Math.round(intro.seconds * sampleRate)
   const song = renderDrums(p.chart, { sampleRate }).length
@@ -164,7 +176,7 @@ function play(p: Piece, sampleRate: number, scene: Scene): Outcome {
     speaker.set(track.subarray(from), lead + from)
     if (scene.speakerFrom !== undefined) speaker.fill(0, 0, lead + from)
   }
-  const heardSpeaker = delayed(speaker, DEVICE, sampleRate)
+  const heardSpeaker = delayed(speaker, delay, sampleRate)
   const voice = new Float32Array(lead + song)
   if (scene.sung?.length) {
     // The singer's clock starts with the count-in.
@@ -172,11 +184,11 @@ function play(p: Piece, sampleRate: number, scene: Scene): Outcome {
     voice.set(sing(shifted, { sampleRate, seconds: (lead + song) / sampleRate }))
   }
   const mic = phoneMic(mix(voice, heardSpeaker, scene.gain ?? 0.5), sampleRate)
-  const run = simulateVoice(p.chart, p.notes, mic, { sampleRate, micLead: lead / sampleRate, latencySec: DEVICE + (scene.settingOff ?? 0) })
+  const run = simulateVoice(p.chart, p.notes, mic, { sampleRate, micLead: lead / sampleRate, latencySec: delay + (scene.settingOff ?? 0) })
   // Player.tsx, the microphone subscription: during the count-in the time of every frame flagged as an
   // attack is kept, and `start` hands them to `detectBleed` with the times its clicks were played at.
   const clicksHeard = !scene.noCountIn && detectBleed(intro.clicks, run.attacks.filter((a) => a < 0))
-  return { run, clicksHeard }
+  return { run, clicksHeard, clicks: intro.clicks }
 }
 
 /**
@@ -240,6 +252,10 @@ describe('the guide on a bare speaker', () => {
         const half = play(p, sampleRate, { speaker: guideTrack, gain: 0.5 })
         expect(half.clicksHeard, `${p.name} ${sampleRate} x0.5`).toBe(true)
         expect(half.run.ownSound, `${p.name} ${sampleRate} x0.5`).toBe(true)
+        // The tracker answers for the clicks as well as for the cues, so with a count-in that was heard
+        // the line above no longer says which of the two told. The cues by themselves: no count-in.
+        const cues = play(p, sampleRate, { speaker: guideTrack, gain: 0.5, noCountIn: true })
+        expect(cues.run.ownSound, `${p.name} ${sampleRate} x0.5, the cues alone`).toBe(true)
       }
     }
   })
@@ -253,6 +269,75 @@ describe('the guide on a bare speaker', () => {
       expect(o.run.ownSound, `${sampleRate}`).toBe(true)
       expect(bleed(true, o)).toBe(true)
     }
+  })
+})
+
+/** The latency setting of a phone whose sound delay was never measured (DEFAULT_SETTINGS.latencyMs). */
+const UNMEASURED = 0.06
+
+describe('a speaker that is late: a wireless one, with the latency setting never measured', () => {
+  const pieces = [tunePiece(), echoPiece()].map((p, k) => [p.name, p, k] as const)
+
+  it.each(pieces)('%s: the clicks come back at one steady lag, and the run does not count', (_name, p, k) => {
+    for (const sampleRate of rates(k + 1)) {
+      // A plain run: a quarter of a second late, half as loud in the microphone as the voice would be.
+      for (const delay of whole ? [0.2, 0.25, 0.3, 0.4] : [0.25]) {
+        for (const gain of whole ? [1, 0.5] : [0.5]) {
+          const o = play(p, sampleRate, { speaker: guideTrack, gain, delay, settingOff: UNMEASURED - delay })
+          const where = `${sampleRate} ${delay} s late x${gain}`
+          // The player's own count-in check asks for the click within 0.15 s, and does not hear this one ...
+          expect(o.clicksHeard, where).toBe(false)
+          // ... the tracker does, from the lag being the same after every click.
+          expect(o.run.ownSound, where).toBe(true)
+          expect(bleed(true, o), where).toBe(true)
+          // Why it must not count: up to a quarter of a second late the guide's own notes still hit, every one or all but one.
+          if (delay <= 0.25) expect(hits(o.run), where).toBeGreaterThanOrEqual(p.notes.length - 1)
+        }
+      }
+      // With a learner singing over it as well.
+      const along = play(p, sampleRate, { speaker: guideTrack, delay: 0.25, settingOff: UNMEASURED - 0.25, sung: p.notes })
+      expect(bleed(true, along), `${sampleRate} with a singer`).toBe(true)
+    }
+  })
+
+  it.skipIf(!whole)('a faint one is caught whenever three of its four clicks stand out in the microphone: nearly always, and not always', () => {
+    // At a fifth of the voice's level a click is at the edge of what is flagged as an attack (the rule
+    // is the guitar side's: 1.8 times the level before it). Which clicks make it depends on where they
+    // fall in the detector's frames. With two there is no steady lag to speak of, and that run counts:
+    // measured, 1 of these 16. The guide at that level still scores every note.
+    let played = 0
+    let caught = 0
+    for (const p of [tunePiece(), echoPiece()]) {
+      for (const sampleRate of RATES) {
+        for (const delay of [0.2, 0.25, 0.3, 0.4]) {
+          const o = play(p, sampleRate, { speaker: guideTrack, gain: 0.2, delay, settingOff: UNMEASURED - delay })
+          const attacks = o.run.attacks.filter((a) => a < 0)
+          const flagged = o.clicks.filter((c, i) => attacks.some((a) => a >= c && a < (o.clicks[i + 1] ?? 0))).length
+          expect(o.run.ownSound, `${p.name} ${sampleRate} ${delay} s late: ${flagged} clicks flagged`).toBe(flagged >= 3)
+          played++
+          if (bleed(true, o)) caught++
+        }
+      }
+    }
+    expect(played).toBe(16)
+    expect(caught).toBeGreaterThanOrEqual(14)
+  })
+
+  it('the same speaker with the setting measured is caught as before, by its cues', () => {
+    const p = tunePiece()
+    for (const sampleRate of rates(0)) {
+      const o = play(p, sampleRate, { speaker: guideTrack, delay: 0.25, noCountIn: true })
+      expect(o.run.ownSound, `${sampleRate}`).toBe(true)
+    }
+  })
+
+  it('the limit that is left: without a count-in, a late speaker and an unmeasured setting, nothing tells', () => {
+    // A run carried on after a pause has no count-in, and the cues are told by the latency setting
+    // alone: 0.19 s out, the starting note comes back later than a speaker is allowed to be.
+    const p = tunePiece()
+    const o = play(p, 44100, { speaker: guideTrack, delay: 0.25, settingOff: UNMEASURED - 0.25, noCountIn: true })
+    expect(o.run.ownSound).toBe(false)
+    expect(bleed(true, o)).toBe(false)
   })
 })
 
@@ -275,6 +360,22 @@ describe('the guide in headphones', () => {
       const o = play(p, sampleRate, { speaker: null, sung: [{ time: -2, duration: 1.8, midi: p.notes[0].midi }, ...p.notes] })
       expect(o.clicksHeard, `${sampleRate}`).toBe(false)
       expect(bleed(true, o)).toBe(false)
+    }
+  })
+
+  it('a learner who makes sounds of their own during the count-in (a cough, a word, a breath) is not the speaker', () => {
+    const p = tunePiece()
+    const beat = 60 / p.bpm
+    // After each of the four clicks, at four different lags: 0.3, 0.1, 0.44 and 0.2 s.
+    const sounds: SungNote[] = [0.3, 0.1, 0.44, 0.2].map((lag, i) => ({ time: -(4 - i) * beat + lag, duration: 0.12, midi: p.notes[0].midi + [0, 3, -2, 5][i] }))
+    for (const sampleRate of rates(0)) {
+      const o = play(p, sampleRate, { speaker: null, sung: [...sounds, ...p.notes] })
+      // They were heard: four sounds, each one an attack or two.
+      expect(o.run.attacks.filter((a) => a < 0).length, `${sampleRate}`).toBeGreaterThanOrEqual(4)
+      expect(o.clicksHeard, `${sampleRate}`).toBe(false)
+      expect(o.run.ownSound, `${sampleRate}`).toBe(false)
+      expect(bleed(true, o)).toBe(false)
+      expect(coach(o.run), `${sampleRate}`).toBeGreaterThanOrEqual(0.85)
     }
   })
 

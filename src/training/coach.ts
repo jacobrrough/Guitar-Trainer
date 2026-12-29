@@ -313,7 +313,8 @@ async function planTodaySession(opts: TodayOptions): Promise<SessionRecord> {
     finishedLessons(instrument),
     practiceDaysBySkill(date),
   ])
-  // A voice: the day of "My voice is tired" and the day after it are short and leave the range alone.
+  // A voice: the day of "My voice is tired" and the day after it are short, a step easier, and leave the
+  // range alone (`voicePlanOptions` holds the template of such a day, whatever the daily time).
   const gentle = voice && isGentleDay(daysSinceDate(profile.voice?.tiredOn, now))
   const dailyMinutes = voice && (gentle || opts.quick) ? VOICE_SHORTEST_DAY : profile.dailyMinutes
   const prefs: Prefs = { dailyMinutes, goals: profile.goals, pinnedSkillId: profile.pinnedSkillId }
@@ -508,7 +509,7 @@ function compact<T>(items: Array<T | null | undefined>): T[] {
  */
 function unlocksBetween(before: LearnerModel, after: LearnerModel, taught: string[], now: number, instrument: InstrumentId): Milestone[] {
   const was = openContextOf(before, now, taught)
-  return unlockMilestonesBetween(skillsFor(instrument), was, { ...openContextOf(after, now, taught), attempts: was.attempts }, now)
+  return unlockMilestonesBetween(skillsFor(instrument), was, { ...openContextOf(after, now, taught), attempts: was.attempts }, now, instrument)
 }
 
 /**
@@ -708,8 +709,8 @@ export interface SongPlayOutcome {
   /** False when the run did not count: nothing but the history changed. */
   counted?: boolean
   /**
-   * Songs to sing: true when this run was the second in a row whose top notes were missed, and the song
-   * was moved a semitone down for it. The next time it is opened it is in the lower key, and the result
+   * Songs to sing: true when this run was the second in a row whose top notes came out low while the
+   * rest of the tune went better, and the song was moved a semitone down for it. The next time it is opened it is in the lower key, and the result
    * screen can say so: "That one sat high for you, so we moved the song down a little."
    */
   keyLowered?: boolean
@@ -719,9 +720,10 @@ export interface SongPlayOutcome {
 const SONG_RUNS_LOOKED_AT = 8
 
 /**
- * A song to sing whose top notes were missed twice in a row is too high, not too hard: its key goes
- * down a semitone before its level may (docs/SINGING.md §5). Called with a counted run, before that run
- * is stored; resolves to true when the key was lowered.
+ * A song to sing whose top notes came out low twice in a row, while the notes under them went better
+ * (`satHigh`), is too high, not too hard: its key goes down a semitone before its level may
+ * (docs/SINGING.md §5). Called with a counted run, before that run is stored; resolves to true when
+ * the key was lowered.
  *
  * Both runs have to be in the key the song has now. A run from before the key was last lowered says
  * nothing about the new key, or one more high run right after a move would move the song again.
@@ -747,6 +749,13 @@ async function lowerKeyIfTooHigh(song: SongRecord, run: Attempt, items: SongItem
  * Records a song play (inside or outside a session) and updates the song item.
  * The instrument is the song's own: a song to sing is stamped on its run, its item and its milestone,
  * and may be moved to a lower key (`lowerKeyIfTooHigh`).
+ *
+ * An item is carried on only when it is on the song's own side. Song progress names a song by its row
+ * number on the device, and a backup holds no songs: after a restore on another device a number can
+ * name another song, so the key of a song to sing can hold the guitar's item, and the other way
+ * round. Carried on, a sung run went into an item with no stamp, which the singing Coach never reads,
+ * on top of a best result that was never sung. Such an item is a stranger: the run starts a fresh
+ * item of its own side in its place.
  */
 export async function recordSongPlay(
   song: SongRecord,
@@ -760,7 +769,8 @@ export async function recordSongPlay(
   const performance = attemptPerformance(result, { calibrationAgeDays: syncAgeDays(instrument, settings, now) })
   const attempt = buildSongAttempt(song, level, result, performance, now, sessionId)
   const key = songItemKey(song.id, level)
-  const existing = await db.songItems.get(key)
+  const stored = await db.songItems.get(key)
+  const existing = stored && instrumentOf(stored) === instrument ? stored : undefined
   // The item of a song to sing is stamped from its first run: the store sorts items to a side by the stamp alone.
   const fresh = (): SongItemState => ({ ...newSongItem(song.id, level), ...stampOf(instrument) })
   if (!runCounts(result)) {
@@ -772,7 +782,8 @@ export async function recordSongPlay(
   let keyLowered = false
   if (instrument === 'voice') {
     // Every level of the song: the key belongs to the song, and it may have been lowered on another level.
-    const levels = await db.songItems.where('songId').equals(song.id).toArray()
+    // The singer's own items only: a guitar item under this song's number knows nothing of a key.
+    const levels = (await db.songItems.where('songId').equals(song.id).toArray()).filter((i) => instrumentOf(i) === instrument)
     keyLowered = await lowerKeyIfTooHigh(song, attempt, levels)
     // The hard runs were the key's doing: they are not held against the level as well, so key and
     // level never go down on the same day.
@@ -993,8 +1004,8 @@ async function courseFinished(instrument: InstrumentId): Promise<boolean> {
 }
 
 /**
- * Gives a singer who skips the first steps their starting point: "Match a note" at the unlock line on
- * its second step (`seededFirstSkill`). Never lowers anything, so it can be applied more than once.
+ * Gives a singer who skips the first steps their starting point: "Match a note" above the unlock line
+ * on its second step (`seededFirstSkill`). Never lowers anything, so it can be applied more than once.
  */
 async function seedFirstVoiceSkill(profile: Profile, now: number): Promise<void> {
   const existing = await db.skillStates.get(VOICE_FIRST_SKILL_ID)
@@ -1016,8 +1027,8 @@ async function seedFirstVoiceSkill(profile: Profile, now: number): Promise<void>
  * lessons, and never the hand or the guitar type in the settings (a full guitar answer handed over by
  * mistake is read for what a singer answers and no more). Two things differ for a singer:
  * - there is no starting check, so it is marked done whatever was answered;
- * - "Yes, often" needs no first steps: the course is ended on the spot, and "Match a note" starts at
- *   the unlock line so the skills after it are open on the first day. The lesson rows are written all
+ * - "Yes, often" needs no first steps: the course is ended on the spot, and "Match a note" starts
+ *   above the unlock line so the skills after it are open on the first day. The lesson rows are written all
  *   the same, so the lessons can still be opened from the menu.
  */
 export function startFirstSteps(setup: FirstStepsSetup, now?: number, instrument?: InstrumentId): Promise<Profile>

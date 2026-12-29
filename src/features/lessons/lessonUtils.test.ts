@@ -5,13 +5,14 @@ import { lessonDrillExercise } from '../../lessons/material'
 import type { Lesson, LessonProgress } from '../../lessons/types'
 import { VOICE_COURSE } from '../../lessons/voiceCourse'
 import { DEFAULT_RANGES } from '../../music/keys'
+import { midiToFreq } from '../../music/pitch'
 import { VOICE_LEVELS, vocalSong } from '../../songs/vocal'
 import { DEFAULT_TUNING } from '../../training/exercises/builder'
 import { skillById } from '../../training/instruments'
-import { NOT_COUNTED, NOT_COUNTED_VOICE } from '../play/runVerdict'
+import { NOT_COUNTED, NOT_COUNTED_VOICE, runVerdict } from '../play/runVerdict'
 import type { ScoreSummary } from '../play/scoring'
 import { VOICE_TIPS } from '../play/voice/voiceCopy'
-import type { VoiceFeedback, VoiceScoreSummary } from '../play/voice/voiceTracker'
+import { VoiceTracker, type VoiceFeedback, type VoiceScoreSummary } from '../play/voice/voiceTracker'
 import {
   COMES_LATER,
   FELT_COPY,
@@ -31,9 +32,12 @@ import {
   lessonSteps,
   markQueue,
   mistakesHeading,
+  offersNotNow,
   ownProfile,
   practiceNote,
   practiceTrouble,
+  rangeStepAfter,
+  rangeStepOpens,
   resumeOffer,
   resumeStep,
   roundCopy,
@@ -224,7 +228,8 @@ describe('a lesson with a tool in the middle', () => {
   })
 
   it('names the step after what the learner does in it', () => {
-    expect(stepLabel(v01, 'tool')).toBe('Find your easy notes')
+    // "Your easy notes", not "Find your easy notes": a singer who has them from the set-up sees them here.
+    expect(stepLabel(v01, 'tool')).toBe('Your easy notes')
     expect(stepLabel(v02, 'tool')).toBe('Meet the note')
     expect(stepLabel(v03, 'play')).toBe('Sing')
     expect(stepLabel(COURSE[0], 'play')).toBe('Play')
@@ -365,13 +370,43 @@ describe('finishing a lesson after its marks', () => {
   })
 })
 
+describe('the easy notes step of a singing lesson', () => {
+  it('opens on the notes a singer already has, and on the finder only for a singer who has none', () => {
+    // The set-up ends with the range finder. Lesson 1, minutes later, must not send a beginner through
+    // the slides to the croak and to tight again: the notes are shown, to keep or to find again.
+    expect(rangeStepOpens(true)).toBe('notes')
+    expect(rangeStepOpens(false)).toBe('first')
+  })
+
+  it('goes to the finder only when the singer asks, and "Not now" there leads back to the notes', () => {
+    expect(rangeStepAfter('notes', 'find-again')).toBe('again')
+    expect(rangeStepAfter('again', 'not-now')).toBe('notes')
+    // A singer without easy notes has no way round the finder: the lesson after it needs some.
+    expect(rangeStepAfter('first', 'not-now')).toBe('first')
+    expect(offersNotNow('first')).toBe(false)
+    expect(offersNotNow('again')).toBe(true)
+  })
+
+  it('stays where it is when easy notes appear in the middle of a first walk', () => {
+    // The finder stores its result the moment it has one. A step that asked "are there easy notes?"
+    // again would swap the result screen for the notes screen under the singer: the view only moves
+    // on the singer's own taps.
+    let view = rangeStepOpens(false)
+    for (const tap of ['find-again', 'find-again'] as const) view = rangeStepAfter(view, tap)
+    expect(view).toBe('first')
+  })
+})
+
 describe('coming back to a singing lesson that was left half way', () => {
   const row = (lesson: Lesson, patch: Partial<LessonProgress> = {}): LessonProgress => ({ id: lesson.id, status: 'available', ...patch })
 
   it('says what comes next in a singer\'s words', () => {
     expect(resumeOffer(v01, row(v01))).toBeNull()
-    expect(resumeOffer(v01, row(v01, { learnSeen: true }))).toMatchObject({ step: 'tool', title: 'Welcome back', action: 'Find my easy notes' })
-    expect(resumeOffer(v01, row(v01, { learnSeen: true }))!.body).toMatch(/easy notes/)
+    expect(resumeOffer(v01, row(v01, { learnSeen: true }))).toMatchObject({ step: 'tool', title: 'Welcome back', action: 'My easy notes' })
+    expect(resumeOffer(v01, row(v01, { learnSeen: true }))!.body).toBe('You have read the cards of this lesson. Next come your easy notes.')
+    // The set-up has found them already: nothing here may say that the app is about to find them.
+    expect(resumeOffer(v01, row(v01, { learnSeen: true }))!.body).not.toMatch(/\bfinds?\b/)
+    expect(resumeOffer(v01, row(v01, { learnSeen: true }))!.action).not.toMatch(/\bfind\b/i)
     expect(resumeOffer(v02, row(v02, { learnSeen: true }))).toMatchObject({ step: 'tool', action: 'Meet the note' })
     expect(resumeOffer(v02, row(v02, { learnSeen: true }))!.body).toMatch(/hear a note/)
     expect(resumeOffer(v03, row(v03, { learnSeen: true }))).toMatchObject({ step: 'try', action: 'Go to the practice' })
@@ -382,7 +417,7 @@ describe('coming back to a singing lesson that was left half way', () => {
 
   it('says which tool was used when a song follows it', () => {
     const withSong = (lesson: Lesson): Lesson => ({ ...lesson, play: v03.play })
-    expect(resumeOffer(withSong(v01), row(v01, { learnSeen: true, drillDone: true }))!.body).toBe('You have read the cards and found your easy notes. Next you sing the song.')
+    expect(resumeOffer(withSong(v01), row(v01, { learnSeen: true, drillDone: true }))!.body).toBe('You have read the cards and seen your easy notes. Next you sing the song.')
     expect(resumeOffer(withSong(v02), row(v02, { learnSeen: true, drillDone: true }))!.body).toBe('You have read the cards and met the note. Next you sing the song.')
   })
 
@@ -499,6 +534,73 @@ describe('the result card of a round', () => {
     const slid = sungSummary(6, 0, { slid: 6 })
     expect(roundCopy(v03, run(slid)).tip).toBe(VOICE_TIPS.slid)
     expect(roundCopy(v09, run(slid), { voice: { glide: true } }).tip).not.toBe(VOICE_TIPS.slid)
+  })
+
+  it('never tells a singer who ended a slide early to think higher and try again', () => {
+    // Lesson 9 says: "If your throat tightens near the top, then end the slide there. A lower top is fine."
+    // A singer who does that has four of six notes, the two tops under.
+    const short = sungSummary(4, 2, { low: 2 })
+    const copy = roundCopy(v09, run(short), { voice: { glide: true } })
+    expect(copy.title).toBe('You were on the note for 4 of 6 notes.')
+    expect(copy.tip).toBe(VOICE_TIPS.slideLow)
+    expect(copy.tip).not.toMatch(/higher|try again/i)
+    expect(v09.learn.flatMap((c) => c.mistakes ?? []).join(' ')).toMatch(/end the slide there\. A lower top is fine\./)
+    // The same run in a lesson that is not about slides is told what it always was.
+    expect(roundCopy(v03, run(short)).tip).toBe(VOICE_TIPS.low)
+    // And it is what the lesson's own round is: a chart of slides.
+    expect(asksHowItFelt(lessonDrillExercise(v09, DEFAULT_TUNING, DEFAULT_RANGES.lower).chart)).toBe(true)
+  })
+
+  it('says so about the lesson’s own round as the tracker really hears it: one unbroken slide that turns round under the top', () => {
+    // Not a summary written by hand. The round the lesson screen builds, and a voice that glides from
+    // home towards the top, stops two notes under it, and glides home again, as the card allows.
+    const SR = 44100
+    const HOP = 512 / SR
+    /** A frame reports the pitch of the middle of its window, which lies this far before its time stamp. */
+    const CENTRE = 1024 / SR
+    const slides = skillById('voice.range.slides')!
+    const sing = (chart: Chart, under: number) => {
+      const notes = chart.notes
+      // Home, top, home: the middle note of every three is the top of its slide.
+      const sung = notes.map((n, i) => (i % 3 === 1 ? n.midi - under : n.midi))
+      const pitchAt = (t: number): number | null => {
+        for (let i = 0; i < notes.length; i++) {
+          const n = notes[i]
+          if (t >= n.time && t < n.time + n.duration) return sung[i]
+          const next = notes[i + 1]
+          // The way between two notes of one slide: a glide, drawn and not judged.
+          if (next && i % 3 !== 2 && t >= n.time + n.duration && t < next.time) return sung[i] + ((sung[i + 1] - sung[i]) * (t - n.time - n.duration)) / (next.time - n.time - n.duration)
+        }
+        return null
+      }
+      const tracker = new VoiceTracker(chart, notes, { sampleRate: SR })
+      tracker.seek(0)
+      for (let k = Math.round(-0.5 / HOP); k * HOP < chart.duration; k++) {
+        const time = k * HOP
+        const midi = pitchAt(time - CENTRE)
+        tracker.frame(midi === null ? { freq: 0, clarity: 0, rms: 0.001, time } : { freq: midiToFreq(midi), clarity: 0.95, rms: 0.05, time }, time, { clarityThreshold: 0.85, a4: 440 })
+        tracker.advance(time)
+      }
+      tracker.advance(Number.POSITIVE_INFINITY)
+      const summary = tracker.summary()
+      const result = tracker.toAttemptResult({ playedTempo: v09.drill!.tempo, targetTempo: v09.drill!.tempo, speed: 1, durationSec: chart.duration })
+      const verdict = runVerdict(summary, result)
+      return { notes: notes.length, verdict, copy: roundCopy(v09, { verdict, summary, fraction: hitFraction(summary), round: 1 }, { skillTips: slides.tips, voice: chart.voice }) }
+    }
+    for (const range of [DEFAULT_RANGES.lower, DEFAULT_RANGES.higher]) {
+      const { chart } = lessonDrillExercise(v09, DEFAULT_TUNING, range)
+      expect(chart.notes.length % 3).toBe(0)
+      const short = sing(chart, 2)
+      expect(short.verdict).toBe('counted')
+      expect(short.copy.title).toBe(`You were on the note for ${(short.notes * 2) / 3} of ${short.notes} notes.`)
+      expect(short.copy.tip).toBe(VOICE_TIPS.slideLow)
+      expect(short.copy.tip).not.toMatch(/higher|again|try/i)
+      // The same voice going all the way up is on every note, and reads nothing about notes that were under.
+      const whole = sing(chart, 0)
+      expect(whole.copy.title).toBe(`You were on the note for ${whole.notes} of ${whole.notes} notes.`)
+      expect(whole.copy.tip).not.toBe(VOICE_TIPS.slideLow)
+      expect(whole.copy.tip).not.toBe(VOICE_TIPS.slid)
+    }
   })
 
   it('falls back on the tips of the skill being sung, then on the lines of the cards', () => {
@@ -739,6 +841,9 @@ describe('the course page', () => {
       songAction: 'Play',
     })
     const voice = courseCopy('voice', VOICE_COURSE)
+    // Not "to singing your first whole song": that is not where the course ends, lesson 5 sings one already.
+    expect(voice.subtitle).toBe('Ten short lessons, from finding your easy notes to singing whole songs with their words.')
+    expect(voice.subtitle).not.toMatch(/\bfirst\b/)
     expect(voice.songAction).toBe('Sing')
     expect(voice.songsTitle).toMatch(/sing/)
     for (const text of Object.values(voice)) {
@@ -785,6 +890,28 @@ describe('the songs a singing lesson opens', () => {
       expect(text).not.toMatch(GUITAR_WORDS)
       expect(text).not.toMatch(/too (high|low|hard|wide)|cannot|can't/i)
     }
+  })
+
+  it('says what opens a song that waits: "later" alone would be a promise nothing in the app keeps', () => {
+    // Easy notes are never widened by the app itself. Finding them again on the My voice page is the one
+    // thing that can bring such a song, so every line that says a song waits also says that.
+    expect(COMES_LATER.why(1)).toBe(
+      'This one needs a few more notes than your easy notes hold right now. You can find your easy notes again on the My voice page whenever you like. When they hold enough notes, this song opens.',
+    )
+    expect(COMES_LATER.why(2)).toBe(
+      'These need a few more notes than your easy notes hold right now. You can find your easy notes again on the My voice page whenever you like. When they hold enough notes, these songs open.',
+    )
+    for (const text of [COMES_LATER.why(1), COMES_LATER.why(3), COMES_LATER.thisSong]) {
+      expect(text).toMatch(/find your easy notes again on the My voice page whenever you like/)
+      expect(text).toMatch(/When they hold enough notes, (this song opens|these songs open)\./)
+      // An offer, never something to work at: the app does not ask a singer to reach for notes.
+      expect(text).not.toMatch(/\b(grow\w*|stretch\w*|reach\w*|try|practi[cs]e|higher|wider|soon|must|should|need to)\b/i)
+    }
+    // In the lesson the singer can still go on without the song.
+    expect(COMES_LATER.thisSong).toMatch(/You can carry on with the lesson\./)
+    // And it is true: with easy notes that hold it, a song that waited is one to sing.
+    expect(songsToSing(['sing-london-bridge'], DEFAULT_RANGES.lower).later).toHaveLength(1)
+    expect(songsToSing(['sing-london-bridge'], { low: 48, high: 57 }).ready).toHaveLength(1)
   })
 
   it('leaves out an id that is not a song to sing', () => {

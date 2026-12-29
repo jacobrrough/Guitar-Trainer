@@ -1,15 +1,24 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { getSettings, updateSettings } from '../../app/settings'
 import { encodeWav } from '../../audio/synth'
+import { groupNotes } from '../../chart/events'
 import type { Chart } from '../../chart/types'
 import { Button } from '../../components/ui'
-import { DEFAULT_RANGES } from '../../music/keys'
+import { COURSE } from '../../lessons/course'
+import { finishLesson } from '../../lessons/finish'
+import { lessonDrillExercise } from '../../lessons/material'
+import { patchLessonProgress } from '../../lessons/store'
+import { DEFAULT_RANGES, defaultRange } from '../../music/keys'
+import { completeFirstSteps, getOrCreateTodaySession, recordLessonDrill, skipPlacement, startFirstSteps } from '../../training/coach'
 import { renderExerciseBacking } from '../../training/exercises/backing'
 import { DEFAULT_TUNING } from '../../training/exercises/builder'
 import { exerciseParams, generateExercise } from '../../training/exercises/index'
-import { skillById } from '../../training/instruments'
+import { courseFor, skillById } from '../../training/instruments'
 import { attemptPerformance } from '../../training/performance'
 import type { AttemptResult, GeneratedExercise } from '../../training/types'
+import { saveVoiceRange } from '../../training/voiceProfile'
+import { initialWizardState, toSetup, toVoiceSetup, voiceSettings, type WizardState } from '../onboarding/wizardState'
 import { NotCountedCard } from '../play/NotCountedCard'
 import { Player } from '../play/Player'
 import { runVerdict, type RunVerdict } from '../play/runVerdict'
@@ -48,6 +57,105 @@ function chartOf(chart: Chart): string {
   return [...chart.notes.map(mark), 'after', ...(chart.voice?.cues ?? []).map(mark)].join(' ')
 }
 
+/** What the singer of `CheckSeeds.singer` answered in the set-up. Whatever is left out is what the set-up starts with. */
+export interface SingerSeed {
+  /** "Have you sung before?": never, a little, or often (which ends the first steps on the spot). Default never. */
+  experience?: 'new' | 'some' | 'played'
+  /** The starting notes picked in the range finder. Default the lower voice. */
+  voice?: keyof typeof DEFAULT_RANGES
+  goalSongId?: string
+  /** "Are you wearing headphones?". Default no. */
+  headphones?: boolean
+  /**
+   * The id of a singing lesson that was left just before its song: the lessons before it are finished,
+   * its cards are read and its practice round is marked as done. Opened again, it offers "Sing the song".
+   * Only the marks of the lesson are written: no round is stored for it, because none was sung.
+   */
+  atSongOf?: string
+}
+
+/**
+ * Learners in a known state, for the browser check (e2e/singer.mjs). It walks the singing side part by
+ * part, each part on a fresh device, so that one part that fails does not take the others with it; a
+ * part that starts in the middle (a singer who is set up, with a guitar learner beside them) asks for
+ * that state here instead of walking the set-up again.
+ *
+ * Every row is written by the function the screens themselves call, in the order the screens call
+ * them, so a seeded device holds what a device holds that was tapped through. One thing is made up:
+ * the result of the guitar learner's one practice round, because nobody plays it (see `cleanRound`).
+ */
+export interface CheckSeeds {
+  /** A guitar learner: through the set-up, one practice round of the first lesson stored, the course left, and today's plan made. */
+  guitarist(): Promise<void>
+  /** A singer who has been through the singing set-up, with the app switched to singing. */
+  singer(setup?: SingerSeed): Promise<void>
+}
+
+declare global {
+  interface Window {
+    /** There while /voice-check is on screen, and at no other time. */
+    __voiceCheck?: CheckSeeds
+  }
+}
+
+/**
+ * A round in which every note counted and was on time, as the player hands a round over. Nobody played
+ * it: the guitar learner of the check is there to have rows that singing must leave alone, and the rows
+ * are written by the Coach from this exactly as it writes them from a played round.
+ */
+function cleanRound(exercise: GeneratedExercise): AttemptResult {
+  const notes = groupNotes(exercise.chart.notes).length
+  const tempo = exercise.params.tempo
+  return {
+    perfects: notes,
+    goods: 0,
+    misses: 0,
+    total: notes,
+    timingMedianMs: 0,
+    timingStdevMs: 12,
+    coverage: 1,
+    durationSec: exercise.chart.duration,
+    playedTempo: tempo,
+    targetTempo: tempo,
+    speed: 1,
+    chordScoring: 'chroma',
+  }
+}
+
+async function seedGuitarist(): Promise<void> {
+  // The guitar set-up, answered "Never", every other question left as it stands.
+  await startFirstSteps(toSetup({ ...initialWizardState(true), experience: 'new' }))
+  // One practice round of the first lesson that has one, stored as the lesson screen stores it.
+  const lesson = COURSE.find((l) => l.drill)
+  if (!lesson?.drill) throw new Error('The guitar course has no practice round')
+  const round = lessonDrillExercise(lesson, DEFAULT_TUNING)
+  await recordLessonDrill(lesson.drill.skillId, round, cleanRound(round), getSettings())
+  // "I have played before" on Today, then "Skip, start from the basics": the course ends, and Today plans the day.
+  await completeFirstSteps()
+  await skipPlacement()
+  await getOrCreateTodaySession({ settings: getSettings() })
+}
+
+async function seedSinger({ experience = 'new', voice = 'lower', goalSongId, headphones = false, atSongOf }: SingerSeed = {}): Promise<void> {
+  const now = Date.now()
+  // As the set-up does it: the range finder stores the easy notes the moment they are picked, the
+  // answers are stored when the set-up ends, and only then is the app switched to singing.
+  const stored = await saveVoiceRange(defaultRange(voice, now), now)
+  const answers: WizardState = { ...initialWizardState(true, 'voice'), experience, goalSongId, headphones, range: stored.range ?? null }
+  await startFirstSteps(toVoiceSetup(answers), now, 'voice')
+  updateSettings(voiceSettings(answers))
+  if (atSongOf === undefined) return
+  // The marks the lesson screens store on the way: each lesson before this one finished, then this
+  // one's cards read and its practice round passed.
+  const course = courseFor('voice')
+  const at = course.findIndex((lesson) => lesson.id === atSongOf)
+  if (at < 0 || !course[at].play) throw new Error(`No singing lesson with a song is called ${atSongOf}`)
+  for (const lesson of course.slice(0, at)) await finishLesson(lesson.id, now)
+  await patchLessonProgress(atSongOf, { learnSeen: true, drillDone: true, startedAt: now })
+}
+
+const SEEDS: CheckSeeds = { guitarist: seedGuitarist, singer: seedSinger }
+
 interface Finished {
   summary: ScoreSummary
   result: AttemptResult
@@ -79,15 +187,24 @@ function Readout({ run }: { run: Finished }) {
 /**
  * A hidden page for checking the singing side before its screens exist: one sung exercise in the real
  * player, with the real tracker, lanes, guide switch and "not counted" cards, and the result on the
- * page. The route is only there while the voice side is switched on (see main.tsx).
+ * page. The route is only there on a device that stored the preview key, before the release and after
+ * it (see main.tsx).
  *
  * It is what the browser check sings into (e2e/singer.mjs), and it serves for the first checks on a
  * real phone (docs/SINGING.md §11: staying silent on a bare speaker, the guide without headphones).
- * No attempt, session or profile is read or written. Only the player's own setting can change, as on
- * every screen: it turns "I use headphones" off when it hears the guide through the microphone.
+ * No attempt, session or profile is read or written by the page itself. Only the player's own setting
+ * can change, as on every screen: it turns "I use headphones" off when it hears the guide through the
+ * microphone. While the page is up it also offers the browser check its seeded learners (`CheckSeeds`),
+ * which write only when they are called.
  */
 export function VoiceCheckPage() {
   const navigate = useNavigate()
+  useEffect(() => {
+    window.__voiceCheck = SEEDS
+    return () => {
+      delete window.__voiceCheck
+    }
+  }, [])
   const { exercise, audio } = useMemo(() => buildCheck(), [])
   // Rendered after the page has opened, as on every screen that plays an exercise: the player gets
   // the guide track a moment late and has to put its switch where it starts.

@@ -29,7 +29,13 @@ export const VOICE_DEFAULT_GOAL_SONG_ID = 'sing-ode-to-joy'
  *   lesson, and `level` is the song level (0 = echo each line, 1 = echo two lines, 2 = the whole tune
  *   with its words);
  * - every "If … then …" is also shown as a tip after a round that went less well, so each one names
- *   something the singer can do on the next try.
+ *   something the singer can do on the next try;
+ * - what a lesson says the singer hears has to be true with headphones on as well, where the guide
+ *   voice sings the singer's notes along. Only a round that has no guide (a tune sung back with its
+ *   notes hidden) may be called "from memory"; a round whose app's turn is the first note is never
+ *   said to give "only" or "just" that note. The same holds for what a card says of the lesson's
+ *   song: on the levels sung here the guide doubles the singer, so a card says what both singers
+ *   hear (a starting note, a click that keeps time), and the last lesson's headphones card says the rest.
  *
  * Words to keep away from: anything that asks for more voice, anything that blames, any number a
  * beginner cannot use. When the app cannot hear, the phone moves closer; the singer is never asked for
@@ -43,7 +49,9 @@ export const VOICE_COURSE: Lesson[] = [
     id: 'v01-voice',
     number: 1,
     title: 'Meet your voice',
-    subtitle: 'Find the notes that feel easy for you',
+    // Not "Find the notes…": this line stands on the lesson list and on Today, where a beginner reads
+    // it straight after the set-up found them. The lesson shows the notes; finding them again is an offer.
+    subtitle: 'See the notes that feel easy for you',
     minutes: 5,
     learn: [
       {
@@ -77,7 +85,7 @@ export const VOICE_COURSE: Lesson[] = [
           'Singing should never hurt. It should feel about as easy as talking to a friend.',
           'If your throat feels sore, scratchy or tired, stop for today.',
           'Keep some water nearby. The app is a practice helper, not a voice doctor.',
-          'Next the app finds your easy notes: you hum, then slide your voice down and up. Stop while it is easy, because it is not a test of how high you can go.',
+          'Next you see the easy notes from your set-up, and you can find them again if you like. If you do, stop while it is easy, because it is not a test of how high you can go.',
         ],
         mistakes: [
           'If a note feels tight, then stop there and stay with the notes that feel easy.',
@@ -263,7 +271,7 @@ export const VOICE_COURSE: Lesson[] = [
       {
         title: 'Every line has its starting note',
         paragraphs: [
-          'Now the app gives you just one note to start on, and you sing the whole song with its words.',
+          'Now the app gives you one note to start on, and you sing the whole song with its words.',
           'Each line has its own first note. Look where its first bar sits: higher, lower, or where you just were.',
           'In Hot Cross Buns the first two lines start on the same note, and the last line starts on the note you have just ended on.',
           'First, a warm-up for your ear: a tune of three notes to sing back from memory.',
@@ -400,7 +408,7 @@ export const VOICE_COURSE: Lesson[] = [
         paragraphs: [
           'So far every note was next door to the last. Now you skip one: from 1 straight to 3, and from 3 to 5.',
           'You have sung all three of these notes before. Only the way between them is new.',
-          'This time the app sings just the first note. The rest you read from the numbers on the bars.',
+          'This time the app does not sing it all first. It gives you the first note, and the rest you read from the numbers on the bars.',
         ],
         mistakes: ['If you land on the note in between, then make the jump a little bigger than feels natural.'],
       },
@@ -429,7 +437,7 @@ export const VOICE_COURSE: Lesson[] = [
       tempo: 56,
       rounds: 3,
       passAccuracy: 0.7,
-      hint: 'You hear only the first note. Then sing 1, 3, 5, 3, 1 from the bars, quick and light, and land right on each note.',
+      hint: 'The app gives you the first note. Then sing 1, 3, 5, 3, 1 from the bars, quick and light, and land right on each note.',
     },
     play: { songId: 'sing-ode-to-joy', level: 1, speed: 1, view: 'outline' },
     unlocks: ['sing-saints', 'sing-london-bridge'],
@@ -487,15 +495,17 @@ export const VOICE_COURSE: Lesson[] = [
   {
     id: VOICE_GOAL_LESSON_ID,
     number: 10,
-    title: 'Your first whole song',
+    // Not "Your first whole song": lessons 5 and 7 sing a whole song with its words already, and a
+    // singer whose goal is Mary Had a Little Lamb sings here exactly what lesson 7 sang.
+    title: 'A whole song, start to finish',
     subtitle: 'One starting note, then the song is yours',
     minutes: 6,
     learn: [
       {
         title: 'One note to start, then it is yours',
         paragraphs: [
-          'Today you sing a whole song with its words, from the first line to the last.',
-          'The app gives you one starting note. After that you hear only the click, and you carry the tune yourself.',
+          'Today you sing a whole song with its words, from the first line to the last, as you did with Hot Cross Buns.',
+          'The app gives you one starting note. After that the click keeps time, and you carry the tune yourself.',
           'You have every piece you need: steps, small jumps, long notes and a breath at each mark.',
         ],
         mistakes: [

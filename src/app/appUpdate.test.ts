@@ -7,6 +7,14 @@ describe('app updates', () => {
     for (const hash of ['', '#/', '#/songs', '#/lessons', '#/settings', '#/tuner', '#/metronome', '#/progress']) expect(isBusyRoute(hash), hash).toBe(false)
   })
 
+  it('knows the three singing screens whatever the letter case of the address, as the router does', () => {
+    for (const hash of ['#/sing/12', '#/range', '#/range/', '#/range?again=1', '#/voice-check']) expect(isBusyRoute(hash), hash).toBe(true)
+    // The router opens the range page for '/RANGE': an update must not reload a range finder that is listening.
+    for (const hash of ['#/SING/12', '#/Sing/12?level=3', '#/RANGE', '#/Range/', '#/RANGE?again=1', '#/VOICE-CHECK', '#/Voice-Check/']) expect(isBusyRoute(hash), hash).toBe(true)
+    // A quiet page whose address merely starts the same way stays free, in any case.
+    for (const hash of ['#/ranges', '#/RANGES', '#/singing', '#/SINGING', '#/voice-checks', '#/Voice-Checks']) expect(isBusyRoute(hash), hash).toBe(false)
+  })
+
   it('applies an update silently only while the app is opening, untouched, on a quiet screen', () => {
     expect(shouldApplySilently({ sinceLaunchMs: 800, touched: false, hash: '#/' })).toBe(true)
     expect(shouldApplySilently({ sinceLaunchMs: 800, touched: true, hash: '#/' })).toBe(false)

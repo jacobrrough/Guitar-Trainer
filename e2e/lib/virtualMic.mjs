@@ -101,8 +101,8 @@ export function storeRows(page, store) {
 /**
  * Runs in the page before the app: replaces the microphone with a stream we feed. `arm(url)` loads a
  * performance; it then plays whenever the app's song element plays, from the matching position, so the
- * student is "in time" the way a person following the highway is. `noodle(url)` plays freely (for the
- * set-up wizard's microphone check).
+ * student is "in time" the way a person following the highway is. `noodle(url)` plays freely, over
+ * and over (for the set-up wizard's microphone check, and the tuner); `sing(url)` plays freely, once.
  */
 export function virtualMicrophone() {
   // The modelled device is a slow one (wireless headphones are in this range). That also gives the
@@ -155,10 +155,20 @@ export function virtualMicrophone() {
     source.connect(out)
     source.start(0, offset)
   }
-  const decode = async (url) => {
+  // Decoded once per address: the same performance is used in run after run, and a screen that listens
+  // without a song (`sing`) cannot wait for a file once its turn has come.
+  const decoded = new Map()
+  const decode = (url) => {
     ensure()
-    const data = await (await fetch(url)).arrayBuffer()
-    return ctx.decodeAudioData(data)
+    if (!decoded.has(url)) {
+      const wanted = fetch(url)
+        .then((response) => response.arrayBuffer())
+        .then((data) => ctx.decodeAudioData(data))
+      // A file that could not be had is asked for again the next time, not remembered as missing.
+      wanted.catch(() => decoded.delete(url))
+      decoded.set(url, wanted)
+    }
+    return decoded.get(url)
   }
   navigator.mediaDevices.getUserMedia = async () => {
     ensure()
@@ -199,7 +209,10 @@ export function virtualMicrophone() {
         if (now - moved >= SETTLE_MS) {
           const recent = zeros.sort((a, b) => a - b)
           const zero = recent[recent.length >> 1]
-          out.delayTime.value = Math.max(0, zero - moved) / 1000 + MODEL_DELAY
+          // `zero - moved` is negative when the rig first saw the clock move later than the clock says it
+          // started (a busy page): the performance then began late by that much, and the delay is
+          // shortened by it. Clamping the difference alone would leave every note that much late.
+          out.delayTime.value = Math.max(0, (zero - moved) / 1000 + MODEL_DELAY)
           return
         }
       }
@@ -223,6 +236,23 @@ export function virtualMicrophone() {
       source.loop = true
       source.connect(out)
       source.start()
+    },
+    /** Fetches and decodes a performance ahead of its turn, so `sing` starts it at once. */
+    async load(url) {
+      await decode(url)
+    },
+    /**
+     * Plays a performance once, from now, whatever any song does: for a screen that listens without a
+     * song (finding the easy notes, meeting a note). Resolves, when it has started, to its length in seconds.
+     */
+    async sing(url) {
+      const buffer = await decode(url)
+      stop()
+      source = ctx.createBufferSource()
+      source.buffer = buffer
+      source.connect(out)
+      source.start()
+      return buffer.duration
     },
     rest() {
       stop()

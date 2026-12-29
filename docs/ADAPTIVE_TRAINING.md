@@ -291,7 +291,10 @@ effective one drives planning and is shown as "rusty".
 Key `${songId}:${level}` with `bestAccuracy`, `lastAt`, `ease`, `intervalDays`,
 `nextReviewAt`, `weakBars: number[]` (bars under 70 % in the last run). A song level
 counts as **learned** when accuracy ≥ 90 % at 100 % speed, which starts its review
-schedule.
+schedule. "≥ 90 %" is asked in one place, `songLevelDone` in `review.ts`, which leaves
+room for the last digit of the sum (§16.4).
+
+A run carries an item on only when the item is on the song's own side (§16.8).
 
 ### 4.4 Review scheduling
 
@@ -372,6 +375,14 @@ The top skill is today's focus unless it was the focus on both of the last two d
 (then the runner-up takes over, which produces natural interleaving). A pinned skill
 always wins. The second-skill block takes the next in priority from a different
 category.
+
+Among finished skills the one that has waited longest goes first. A finished skill
+(rated 100, no rust) has a priority of exactly zero, so once several are finished the
+order of the list alone used to bring the same main exercise back two days in three.
+Main exercise, second exercise and recap now go round all the finished skills. The
+rule is for a priority of zero and nothing else: two skills that are level anywhere
+else (both rusted to nothing, or one of them never practised) keep the order of the
+skill list, as they always did.
 
 The recap takes a due review first, then a rusty skill, then the known skill that has
 waited longest. A skill that was the recap in one of the last three sessions waits its
@@ -467,15 +478,26 @@ ceilings gained, songs levelled up, and the next two weeks' focus.
 | Return after ≥ 7 days | comeback session, no tests, lower tempos | "Welcome back. Easy day to shake the rust off." |
 | 14 days without any song play | add a song block even for technique goals | "Time to play music with it." |
 
+What is built and what is not: every row above is a card with the action it names.
+Two of them describe a change of plan that the planner does not make. "Test failed
+twice" proposes the prerequisite drill at the lower tempo as the card's action; no
+planner rule adds it for three sessions. The plateau card names an intervention (§8.1);
+no planner rule applies one. The guitar's cards still say so, as they did before
+singing. A singer's cards do not (§16.5).
+
 ### 8.1 Plateau detection
 
 For a skill with ≥ 8 attempts over ≥ 14 days and rating < 75: fit the slope of
-rating against time; slope < 0.3 points/day means plateau. Interventions, applied
-in order and recorded in `plateauStep` so they are not repeated: (1) precision
-week: tempo −20 %, reps doubled; (2) switch exercise variant; (3) three sessions on
-the prerequisite skill; (4) show the skill's technique tips and suggest filming
-yourself. If the rating still does not move, mark the skill "parked" for two weeks
-and move the focus elsewhere.
+rating against time; slope < 0.3 points/day means plateau. The intervention ladder
+as designed: (1) precision week: tempo −20 %, reps doubled; (2) switch exercise
+variant; (3) three sessions on the prerequisite skill; (4) show the skill's technique
+tips and suggest filming yourself; then "parked" for two weeks.
+
+As built, the detection and the card exist (`plateau.ts`, `recommend.ts`): the card
+names the step `plateauStep` points at and carries its tempo as the action. Nothing
+ever raises `plateauStep` (it is written as 0 and read), and the planner reads neither
+it nor the plateau, so the card names the first step for as long as the skill stays
+flat and the plan does not change. Applying and recording the ladder is not built.
 
 ---
 
@@ -669,6 +691,20 @@ default is the guitar's value, so a guitar plan is the same down to the byte whe
 or not the voice exists (tests pin a recorded guitar plan against it). `SINGING.md`
 has the skills, the songs and the scoring; this section is what changed in the Coach.
 
+Two rules did move for the guitar with this work, both on purpose, and neither is
+met by a recorded plan:
+
+- Nine tenths on a song level is asked through `reachesMark` for both instruments
+  (§16.4). A guitar run that is exactly 90 % and whose sum comes out a digit under
+  (13 perfect, 4 good and 1 miss of 18 add up to 0.8999999999999999) now moves the
+  song up, starts its review, gets the level card and the "mastered" milestone. The
+  rule was always written "≥ 90 %"; the arithmetic was a digit short.
+- Among finished skills (priority exactly zero) the one that has waited longest goes
+  first (§6.3). Ties anywhere else keep the order of the list: 18000 random guitar
+  days without a nine-tenths run and five of six simulated guitar learners over 45 to
+  60 days plan exactly as the code before singing did, and the sixth, who finishes
+  skills, differs from the first day two finished skills are in line together.
+
 Every Coach operation takes the instrument, defaulting to guitar
 (`getOrCreateTodaySession({ instrument })`, `songSummaries(i)`, `finishedLessons(i)`,
 `coachRecommendations(…, i)`, `startFirstSteps(setup, now, i)`,
@@ -688,22 +724,52 @@ gentle)` in `voicePlan.ts` puts together the voice's values.
 | `idPrefix` | `''` | `'voice-'` | two instruments can each have a plan for the same day |
 | `warmupCategories` | picking, fretting, timing | pitch, range | |
 | `maxBars` | 32 | 8 | a voice needs its rests |
-| `templates` | §6.2 | 10: warm-up 2 · focus 4 · song 4; 20: 3 · 6 · song 7 · review 4; 30 and 45: 3 · 7 · second 5 · song 10 · review 5 | a voice day always opens with a warm-up and has no ear block |
+| `minBars` | 4 | 8 | four bars of a long held note are one note; a short block gets fewer rounds, not shorter ones |
+| `templates` | §6.2 | 10: warm-up 2 · focus 4 · song 4; 20: 3 · 6 · song 7 · review 4; 30 and 45: 3 · 7 · second 5 · song 10 · review 5; a gentle day, whatever the daily time: 2 · 2 · song 2 (§16.7) | a voice day always opens with a warm-up and has no ear block |
 | `songSpeeds` | 0.75, 0.85, 1 | 1 | slowed down, a line outlasts the breath |
 | `excludeCategories` | none | range, on a gentle day (§16.7) | |
+| `stepsEasier` | 0 | 1, on a gentle day (§16.7) | every step exercise starts that many steps under the step reached, as on a comeback day; the warm-up is eased once, not twice; tempos are not touched |
 | `sameDrillBy` | `'generator'` | `'skill'` | twelve singing skills share four generators |
 | `loopWeakBars` | true | false | a bar is not a breath; the song page loops a whole line instead |
 | `maxSteps` | none | per skill, the highest step the singer's range holds | §16.3 |
 | `copy` | `GUITAR_PLANNER_COPY` | `VOICE_PLANNER_COPY` | nothing is "played", and no sentence promises a slower or faster song |
 
-The day lasts what its template adds up to (not `prefs.dailyMinutes`), which is the
-same number for every built-in guitar template. Singing is offered for 10, 20 or 30
-minutes and has no 5-minute day: `quick` for a voice gives the 10-minute day.
+The day is planned from what its template adds up to (not `prefs.dailyMinutes`),
+which is the same number for every built-in guitar template. Singing is offered for
+10, 20 or 30 minutes and has no 5-minute day: `quick` for a voice gives the 10-minute
+day.
 
-One planner rule only singing meets: a tier 0 skill that other skills build on stays
-in the recap rotation and is the warm-up again after a week without practice.
-"Match a note" would otherwise leave the plan when beginner mode ends, go rusty and
-close everything built on it. No guitar tier 0 skill is a prerequisite.
+The minutes a singing plan shows are the minutes it takes. With `maxBars` under the
+usual 32, a block can be far shorter than its template: six rounds of 8 bars at 60
+are under four minutes of a seven-minute block. So a plan with such a limit writes
+each block's `minutes` from its fitted rounds or passes (`planPlayingMinutes` of that
+block, whole minutes, at least 1; a check keeps its five), and `plan.minutes` is their
+sum. Measured over every kind of singer and day in `planner.voice.test.ts`: a plan
+shows no more than the day asked for, 10 < 20 < 30 holds, and the 30-minute day
+stays well under 30 (a round ends after 8 bars, a block after six rounds, a song after
+three passes). With the ten real songs one case goes a minute over: a ten-minute day
+with the weekly check and three short songs reads 11, because the check keeps its
+five minutes whatever its tasks take (about two minutes of singing). Filling the long days with a second exercise per block is not built. A
+plan without a limit (the guitar's, also when 32 is named) keeps its template minutes.
+
+Two planner rules only singing meets, both about a tier 0 skill that other skills
+build on ("Match a note"; no guitar tier 0 skill is a prerequisite):
+
+- It stays in the recap rotation and is the warm-up again after a week without
+  practice. It would otherwise leave the plan when beginner mode ends, go rusty and
+  close everything built on it.
+- While its stored rating is under the unlock line (60) it stays in scope as a main
+  exercise. Everything built on it, all the way up, is closed until it gets there (§3),
+  and as a recap every few days it took a singer who was solid on everything the
+  lessons taught three weeks and more, and some never. By the stored rating, not the
+  rusted one: a skill that was solid and has only rested is refreshed by the warm-up.
+  It takes its turn with the others by the usual priority, with one exception: once it
+  is all that a skill not yet open waits for (with it at the line that skill would
+  open), it goes first in line, and its reason reads "The next exercises build on it."
+  The limit on repeating a main exercise (§6.3) still gives every third day to another
+  one. Measured with graduates on ten-minute days (one exercise a day, no recap): by
+  priority alone the skills no lesson taught waited up to two weeks for it alone at a
+  spread of 30 to 35 cents; first in line, one to three days.
 
 ### 16.2 A tempo floor
 
@@ -732,6 +798,7 @@ to the others. The rules of §4.2 and §6.4 are read on the ladder:
 | day factor after a rough warm-up | pending step blocks start one step easier (only after a warm-up under 0.75) |
 | tempo ceiling from the last 10 attempts in 30 days | the highest step `s` at or below the run's that has two clean, reliable runs at `s` or above opens `s + 1`; three counted runs in a row under 0.6 on the step reached or below go back one. A warm-up can raise it, never lower it |
 | gain stops at `d + 40` and at 75 + 14 · progress; no stop at the target | `ratingDelta` unchanged, with `{ start: 0, target: top }`, the run's tempo set to its step and the ceiling to the step below the one reached. `top` is `params.maxStep`, else the last step |
+| (no tempo rule) | a loss is bounded as a gain is, and a round of fewer than four notes counts for its share (below) |
 
 So no step below the top carries a rating past 89, and only an accurate run on the
 top step reaches 100. `maxStepFor(skill, range)` is the highest step a voice range
@@ -741,6 +808,29 @@ ask the same function, so when the range was made smaller in the middle of a day
 exercise is built on the highest step that fits, and the run says which step that
 was. Worked stops, pinned through the real exercises: "Match a note" 50, 62, 70, then
 100; "Hold a note steady" 60, 68, 76, then 100.
+
+**A loss is bounded on a ladder** (`stepRatingDelta` in `learner.ts`). Each step owns
+a part of the scale, from what the step under it leads to up to what it leads to
+itself ("Match a note": 0–50, 50–62, 62–70, 70–100), and a rough round moves the
+rating only inside the part of the step it was sung on:
+
+- not at all while the rating is above what that step leads to. Those points were
+  earned higher up, or given by the set-up, and that step cannot give them back;
+- never below what the step under it leads to, nor below what the step under the one
+  reached leads to. Being promoted to a stricter step is no evidence against the steps
+  sung cleanly to get there.
+
+Without this the first skill sank as it was promoted: its warm-up, one step easier on
+purpose, could only lower a rating above 50, and its last step (35 cents) cost more
+than four-note rounds earned. Under 60 it closed everything built on it. The step
+itself still comes down after three rounds in a row under 60 %, and the floor with
+it. A tempo skill has no such bound and needs none: its item difficulty moves
+smoothly with the tempo.
+
+**A short round counts for its share**: a round of a step skill with fewer than four
+notes (`STEP_ROUND_FULL_NOTES`) moves the rating by `notes / 4` of what it would, up
+and down. The long holds fit two notes into the eight bars a sung round may last; one
+missed note of two used to move the rating like half a round of four missed.
 
 `RepOutcome.nextParams = { step }` carries the next step to the block runner as
 `nextTempo` carries the next tempo. A fixed-tempo skill rated by the tempo rule alone
@@ -762,8 +852,29 @@ the floor, a step skill at its one tempo on the step reached and no higher than 
 range holds, and a singer's words (tasks titled by what is sung, "Check: N of M done
 well"). The mark is 0.8 because a singer inside the band on every note, but only
 just, earns "good" (0.8) on each. Timing is measured and never fails a sung check.
-The pass mark is compared through `reachesMark` (tolerance 1e-9): `(0.8 × n) / n`
-comes out a digit under 0.8 for some note counts. No guitar verdict changes at 0.85.
+The pass mark is compared through `reachesMark` (tolerance 1e-9, in `review.ts`,
+handed on by `assessment.ts`): `(0.8 × n) / n` comes out a digit under 0.8 for some
+note counts. No guitar verdict changes at 0.85: no mix of perfect, good and missed
+notes sums a digit under that mark.
+
+Nine tenths on a song level is asked the same way, through `songLevelDone`
+(`reachesMark(accuracy, 0.9)`), **for both instruments**: by the plan that moves a
+song up, the first review date, the level card and the loop card beside it, the song
+milestone, and the song page for singing. This is a deliberate guitar difference from
+before singing. A guitar run that is exactly 90 % and sums a digit under (13 perfect,
+4 good, 1 miss of 18; 73 of the note counts up to 600 have such a mix) used to keep
+its level and get the loop of its weak bars; it now moves up, starts the review of
+the level and raises "Level N mastered". One note either side nothing changes.
+Tests pin the case for the guitar in `planner.test.ts`, `review.test.ts`,
+`recommend.test.ts` and `milestones.test.ts`.
+
+A check that was passed never lowers the tempo practice starts from. A check is rated
+by its one run (`finishTest` hands `applyAttempt` no history), and one run under the
+mark that holds a tempo (0.85) reads as "eight tenths of what was asked". A sung
+check passes from 0.8, so between the two marks the check "went well" and the next
+exercise was a fifth slower. `applyTestResults` therefore keeps the skill's
+`tempoCeiling` as it was, "none yet" included, when the task passed under 0.85. A
+guitar pass is at 0.85 already; a check that was not passed lowers the tempo as before.
 
 For a voice the sound-sync age is always 0 (`syncAgeDays`): a sung result is never
 flagged or blocked for want of calibration (§5).
@@ -778,24 +889,64 @@ skills get step-worded cards (`step-ratchet`, `step-fallback`,
 `test-passed-step-up`) or none. The Coach hands in only the runs sung in a song's
 present key (§16.8) and only runs of songs it offers.
 
+A singer's cards differ from the built-in ones in three more ways; the guitar's are
+letter for letter and rule for rule what they were.
+
+- **No numbers a singer cannot use.** No card names a tempo ("two clean rounds in a
+  row. Next it goes a little quicker."; the action still carries the tempo), a level
+  of a song is named as the song page names it (""In tune" went well. Next comes
+  "Hold the long notes"."), and nothing is "unlocked": a singer can choose any
+  level from the first day.
+- **From the present, and gone when overtaken.** The round cards read the last two
+  counted rounds of a skill in any block (warm-up, main exercise, recap), not the main
+  exercise alone, and the tempo card is dropped once the skill's tempo ceiling has
+  reached what it proposes. The cards about a check go once the skill has been sung
+  since (the two-checks card once it has been sung cleanly since), and "a little
+  quicker" after a check is only promised where the next exercise is quicker. The
+  same holds the other way: after two hard rounds the card says "a calmer pace next
+  time" only where the next exercise starts under the tempo of those rounds (it starts
+  a little above the tempo sung cleanly so far, which a clean round earlier in the
+  block still holds and a warm-up never lowers). Otherwise it reads "listen first,
+  then once more", which is true of any next round.
+- **Nothing the plan does not do.** After two checks that did not go well the card
+  says so and offers the exercise under the skill; on a plateau it says the skill has
+  stayed the same and that a few easy rounds often help. Neither announces a change
+  of plan, because no planner rule makes one (§8, §8.1).
+
 ### 16.6 Milestones
 
 A step reached for the first time is a milestone of type `tempo` with key
 `step:${skill.id}:${n}`; the "clean at N bpm" milestone is not raised for a step
-skill. Band, tempo and song milestones take the instrument for their words only
-("sang" for "played"). Stored for a voice (`milestonesFor`), a milestone is stamped,
-and a streak or test milestone gets the key prefix `voice:` so three days of singing
-are not swallowed by three days of guitar.
+skill. Band, tempo and song milestones take the instrument for their words only;
+keys, kinds and values are the guitar's. For a singer:
+
+- a stage is named as the skill map names it in plain mode, from one table
+  (`PLAIN_STAGE_NAMES` in `constants.ts`: New, Learning, Solid, Strong, Mastered), so a
+  milestone and the map never give one stage two names;
+- a quicker tempo is "clean, and a little quicker" (the first clean tempo: "sung
+  cleanly"), with no number;
+- a song level is named as on the song page and is "done well": "Hot Cross Buns:
+  "Whole tune" done well".
+
+Stored for a voice (`milestonesFor`), a milestone is stamped, and a streak or test
+milestone gets the key prefix `voice:` so three days of singing are not swallowed by
+three days of guitar.
 
 ### 16.7 The tired mark and the gentle day
 
 "My voice is tired" (`markVoiceTired`) writes the date on the singing profile and
 skips every open block of the day as a single skipped block is skipped: nothing is
-recorded and no rating moves. That day and the day after are gentle days: the
-10-minute template, no skill of the `range` category, no check, and one line of
-explanation first. After a counted round of slides the singer is asked how it felt;
-"Tight" lowers the top of the stored range by one note (`recordFelt`), whatever the
-round scored.
+recorded and no rating moves. That day and the day after are gentle days
+(`voicePlanOptions(range, true)`): a template of their own, warm-up 2 · main exercise
+2 · one song 2, whatever the singer's daily time; every exercise on a ladder one step
+under the step reached (`stepsEasier: 1`: a shorter hold, a wider band); no skill of
+the `range` category; no check; and one line of explanation first. The gentle day
+used to borrow the 10-minute template, so for a singer on ten minutes a day, where
+the set-up starts everyone, it was the usual plan block for block. Tempos and song
+levels are not eased: sung slower a line lasts longer, and an easier song level is an
+echo level, which is not less singing. After a counted round of slides the singer is
+asked how it felt; "Tight" lowers the top of the stored range by one note
+(`recordFelt`), whatever the round scored.
 
 ### 16.8 Songs to sing
 
@@ -808,25 +959,71 @@ some key and each skill it names under `needs` is rated 50 or more
 course is ended on the profile the whole course counts (`lessonsForSongs`). On the
 guitar, leaving the course half way still does not open the later songs.
 
-The key rule: a run reports `voice.topMissed`, the missed notes among the top three
-semitones of the piece that came out low or were not heard. Two counted runs in a
-row with two or more of them, both sung since the song was last moved, mean the key
-is too high, not the level too hard: the song goes down one semitone, the item's low
-streak is cleared and `keyLoweredAt` is set, so key and level never drop on the same
-day. The next plan gives "That one sat high for you, so we moved the song down a
-little." as the reason until the song has been sung again.
+The key rule (`satHigh` in `voicePlan.ts`): a run reports, about the top three
+semitones of the piece, `voice.topMissed` (notes there that came out low; a note
+that was not heard is not counted), `topTotal` (notes there), and about the notes
+under them `restTotal` and `restMissed` (missed for any reason). A run "sat high"
+when all of this holds: at least two top notes came out low; the top is not most of
+the tune (`topTotal ≤ restTotal`; ten of the seventeen notes of Hot Cross Buns are
+"top", so two flat notes anywhere in it used to count); most of the notes under the
+top counted; and the share of top notes sung low is at least 0.25 above the share of
+the other notes that were missed (compared in whole numbers, multiplied out by both
+counts: as two divisions a run exactly on the margin, 2 of 3 against 5 of 12, came out
+a digit under). A run that was flat, unheard or lost everywhere is
+a hard level, and the level rule answers it. A run stored before the tracker
+reported the last three numbers is never read as "too high". Two counted runs in a
+row that sat high, both sung since the song was last moved, mean the key is too
+high, not the level too hard: the song goes down one semitone, the item's low streak
+is cleared and `keyLoweredAt` is set, so key and level never drop on the same day.
+The next plan gives "That one sat high for you, so we moved the song down a little."
+as the reason until the song has been sung again.
+
+A song item belongs to one side. `recordSongPlay` carries an item on only when it is
+on the song's own side (the stamp); an item of the other instrument under the same
+key is a stranger left by a restore on another device, where song numbers can name
+other songs, and the run starts a fresh item of its own side in its place.
 
 ### 16.9 Starting points
 
 A singer who has sung before, or who leaves the course before its last lesson,
-starts with "Match a note" at the unlock rating on its second step
-(`seededFirstSkill`), so the next tier is open on the first day. Nothing earned is
-lowered. A graduate is rated by what they sang in the lessons.
+starts with "Match a note" at 65 on its second step (`seededFirstSkill`;
+`PLACEMENT_PASS_MIN_RATING`, what a passed starting check gives on the guitar), so the
+next tier is open on the first day and stays open: the rating is above what its first
+two steps lead to, so a rough round there cannot take it back (§16.3). It used to be
+seeded on the unlock line itself, and one warm-up round with a note missed closed
+everything the set-up had just opened. Nothing earned is lowered. A graduate is rated
+by what they sang in the lessons, and gets "Match a note" as a main exercise until it
+has reached the line, first in line once it is all a new skill waits for (§16.1).
 
 ### 16.10 What is proven
 
 `planner.voice.test.ts` runs simulated singers through weeks of plans with the real
-exercises and the real rating; `coach.voice.test.ts` runs the Coach against a real
-database (fake-indexeddb) for both instruments side by side. No plan has been sung by
-a person: the accuracies in those tests are set by hand, and whether the ladders and
-bonuses fit real voices is open.
+exercises and the real rating: a singer who sings every round cleanly, and singers
+whose every note is off by a normal error of 25, 30 and 35 cents (seeded, so the same
+singers on every run), each for six weeks, once having skipped the course and once
+having finished it. Held there: what the set-up opened stays open, "Match a note"
+never falls under the unlock line for a singer who skipped the course, every skill
+gets its turn, and a graduate reaches the line and meets the skills no lesson taught.
+The graduates are run on ten-minute days as well, where a day has one exercise and no
+recap: there the five skills no lesson taught all come within six weeks, the first
+within three, and they wait at most three days for "Match a note" alone.
+`coach.voice.test.ts` runs the Coach against a real database (fake-indexeddb) for
+both instruments side by side. No plan has been sung by a person: the singers are a
+model of per-note error and nothing else, and whether the ladders and bonuses fit
+real voices is open.
+
+Known and not repaired:
+
+- When a single skill is left under 90 it is the main exercise every day (there is
+  nobody to take turns with, and the finished skills are not in line while one is
+  open), the day has no second exercise, and a 30-minute day is then about 15 minutes.
+  A singer whose notes spread by about 25 cents can stay under 90 on the last step of
+  "Hold a note steady" (8 beats inside 35 cents, two notes a round) for weeks: one
+  simulated singer had it as the main exercise 20 days running. The guitar has the
+  same rule.
+- A skill that has just opened can close again when a skill under it dips back under
+  60 before the new one was first practised. The floor under a ladder step stops that
+  for "Match a note" and the other step skills; a tempo skill has no floor, and a
+  check that did not go well can take one from 61 to 59 the day after it opened
+  something. Seen once in the long runs, for a singer at a spread of 40 cents; not
+  for the singers at 25 to 35.

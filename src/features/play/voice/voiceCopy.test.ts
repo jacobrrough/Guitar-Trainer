@@ -24,7 +24,7 @@ import {
 import { NOT_COUNTED_VOICE, runVerdict } from '../runVerdict'
 import type { ScoreSummary } from '../scoring'
 import { VOICE, voiceDetector } from './judge'
-import { VOICE_TIPS, voiceResultCopy, voiceResultLine, voiceTip } from './voiceCopy'
+import { VOICE_CLOSER, VOICE_CLOSER_BY_EAR, VOICE_TIPS, everyNoteCounted, voiceResultCopy, voiceResultLine, voiceTip } from './voiceCopy'
 import { VoiceTracker, type NoteReason, type VoiceFeedback, type VoiceScoreSummary } from './voiceTracker'
 
 const feedback = (over: Partial<Omit<VoiceFeedback, 'reasons'>> & { reasons?: Partial<Record<NoteReason, number>> } = {}): VoiceFeedback => ({
@@ -112,9 +112,42 @@ describe('voice tip', () => {
     const slides = feedback({ notes: 6, hits: 6, reasons: { slid: 6 } })
     expect(voiceTip(slides)).toBe(VOICE_TIPS.slid)
     expect(voiceTip(slides, { glide: true })).toBeNull()
-    // Everything else is said there as anywhere.
-    expect(voiceTip(feedback({ hits: 3, reasons: { slid: 3, low: 3 } }), { glide: true })).toBe(VOICE_TIPS.low)
     expect(voiceTip(feedback({ octave: -1, reasons: { slid: 6 } }), { glide: true })).toBe(VOICE_TIPS.octaveLower)
+  })
+
+  describe('after a slide that stopped short', () => {
+    // The lesson says: "If your throat tightens near the top, then end the slide there. A lower top is
+    // fine." A singer who does exactly that has a top note that came out under.
+    const short = feedback({ notes: 6, hits: 4, reasons: { low: 2 } })
+
+    it('says that this is fine, and never to go higher or to try again', () => {
+      const tip = voiceTip(short, { glide: true })
+      expect(tip).toBe(VOICE_TIPS.slideLow)
+      expect(tip).toBe('Part of the slide came out under the note. That is fine. Stop where it is easy.')
+      expect(tip).not.toMatch(/higher|again|try|more|reach|further/i)
+      // The same run on any other exercise is told what it always was.
+      expect(voiceTip(short)).toBe(VOICE_TIPS.low)
+      expect(voiceTip(short, {})).toBe(VOICE_TIPS.low)
+      expect(voiceTip(short, { glide: false })).toBe(VOICE_TIPS.low)
+    })
+
+    it('says so whether or not the notes that counted were slid up to', () => {
+      expect(voiceTip(feedback({ hits: 3, reasons: { slid: 3, low: 3 } }), { glide: true })).toBe(VOICE_TIPS.slideLow)
+    })
+
+    it('reads the same where no other go follows: it never asked for one', () => {
+      expect(voiceTip(short, { glide: true }, { anotherGo: false })).toBe(VOICE_TIPS.slideLow)
+    })
+
+    it('is only about notes that came out under: everything else is said after slides as anywhere', () => {
+      expect(voiceTip(feedback({ notes: 6, hits: 4, reasons: { silent: 2 } }), { glide: true })).toBe(VOICE_TIPS.silent)
+      expect(voiceTip(feedback({ notes: 6, hits: 4, reasons: { high: 2 } }), { glide: true })).toBe(VOICE_TIPS.high)
+      expect(voiceTip(feedback({ notes: 6, hits: 4, reasons: { unsteady: 2 } }), { glide: true })).toBe(VOICE_TIPS.unsteady)
+      // What cost the most notes still comes first, and a tie still starts with the phone.
+      expect(voiceTip(feedback({ notes: 6, hits: 2, reasons: { silent: 3, low: 1 } }), { glide: true })).toBe(VOICE_TIPS.silent)
+      expect(voiceTip(feedback({ notes: 6, hits: 2, reasons: { silent: 2, low: 2 } }), { glide: true })).toBe(VOICE_TIPS.silent)
+      expect(voiceTip(feedback({ notes: 6, hits: 3, reasons: { low: 2, high: 1 } }), { glide: true })).toBe(VOICE_TIPS.slideLow)
+    })
   })
 
   it('tells a singer who sang it an octave lower that this counts', () => {
@@ -174,7 +207,7 @@ describe('voice tip', () => {
       expect(voiceTip(low)).toBe('A little under the note. Think a bit higher and try again.')
       expect(voiceTip(low, undefined, {})).toBe(VOICE_TIPS.low)
       expect(voiceTip(low, undefined, { anotherGo: true })).toBe(VOICE_TIPS.low)
-      expect(voiceTip(low, { glide: true })).toBe(VOICE_TIPS.low)
+      expect(voiceTip(low, { glide: false })).toBe(VOICE_TIPS.low)
     })
 
     it('every tip that asks for another go asks at its very end, in the words that are cut there', () => {
@@ -194,7 +227,7 @@ describe('voice tip', () => {
 
   it('never says louder, wrong or anything unkind, and gives no numbers', () => {
     const sentences = Object.values(VOICE_TIPS)
-    expect(sentences.length).toBeGreaterThanOrEqual(7)
+    expect(sentences.length).toBeGreaterThanOrEqual(8)
     for (const s of sentences) {
       expect(s).not.toMatch(UNKIND)
       expect(s).not.toMatch(/\d|cents|semitone|percent|%/i)
@@ -204,6 +237,37 @@ describe('voice tip', () => {
       expect(s.length).toBeLessThanOrEqual(90)
     }
     expect(voiceResultLine({ hits: 0, notes: 5 })).not.toMatch(UNKIND)
+  })
+})
+
+describe('what is left when every note counted', () => {
+  it('is said in the words the lessons use for the screen, short and kind, and without a number', () => {
+    expect(VOICE_CLOSER).toBe('Next, keep your dot in the middle of each bar, right to the end.')
+    expect(VOICE_CLOSER).not.toMatch(UNKIND)
+    expect(VOICE_CLOSER).not.toMatch(GUITAR_WORDS)
+    expect(VOICE_CLOSER).not.toMatch(/\d|cents|semitone|percent|%/i)
+    expect(VOICE_CLOSER.length).toBeLessThanOrEqual(90)
+    // It follows a run that is over: it does not ask for another go in the words a last card must not use.
+    expect(VOICE_CLOSER).not.toMatch(/\bagain\b|another go|next time|once more|retry/i)
+  })
+
+  it('is said without the dot and the bars where the notes are hidden until they are sung', () => {
+    // A tune echoed by ear shows no bar before its note is judged: the line goes by the app's turn instead.
+    expect(VOICE_CLOSER_BY_EAR).toBe('Next, land right on each note and hold it as long as the app did.')
+    expect(VOICE_CLOSER_BY_EAR).not.toMatch(/\b(dot|bars?)\b/i)
+    expect(VOICE_CLOSER).toMatch(/\bdot\b.*\bbar\b/)
+    expect(VOICE_CLOSER_BY_EAR).not.toMatch(UNKIND)
+    expect(VOICE_CLOSER_BY_EAR).not.toMatch(GUITAR_WORDS)
+    expect(VOICE_CLOSER_BY_EAR).not.toMatch(/\d|cents|semitone|percent|%/i)
+    expect(VOICE_CLOSER_BY_EAR.length).toBeLessThanOrEqual(90)
+    expect(VOICE_CLOSER_BY_EAR).not.toMatch(/\bagain\b|another go|next time|once more|retry|higher|more voice/i)
+  })
+
+  it('is only for a run in which every note counted, and there was one', () => {
+    expect(everyNoteCounted({ perfects: 0, goods: 4, misses: 0 })).toBe(true)
+    expect(everyNoteCounted({ perfects: 3, goods: 1, misses: 0 })).toBe(true)
+    expect(everyNoteCounted({ perfects: 3, goods: 0, misses: 1 })).toBe(false)
+    expect(everyNoteCounted({ perfects: 0, goods: 0, misses: 0 })).toBe(false)
   })
 })
 
@@ -234,7 +298,10 @@ describe('voice result copy from a run', () => {
   it('hands on that no other go follows: the same line, and a tip that does not ask for one', () => {
     const low = summary(feedback({ notes: 8, hits: 5, reasons: { low: 3 } }))
     expect(voiceResultCopy(low, undefined, { anotherGo: false })).toEqual({ line: 'You were on the note for 5 of 8 notes.', tip: 'A little under the note. Think a bit higher.' })
-    expect(voiceResultCopy(low, { glide: true }, { anotherGo: false }).tip).toBe('A little under the note. Think a bit higher.')
+    expect(voiceResultCopy(low, { glide: false }, { anotherGo: false }).tip).toBe('A little under the note. Think a bit higher.')
+    // A round of slides has its own word for notes that came out under, with or without another go.
+    expect(voiceResultCopy(low, { glide: true }, { anotherGo: false }).tip).toBe(VOICE_TIPS.slideLow)
+    expect(voiceResultCopy(low, { glide: true }).tip).toBe(VOICE_TIPS.slideLow)
     expect(voiceResultCopy(summary(), undefined, { anotherGo: false })).toEqual({ line: 'You were on the note for 5 of 8 notes.', tip: null })
   })
 })
@@ -289,6 +356,28 @@ describe('voice result copy from a real run', () => {
   it('under the notes in another octave is still "under": the octave is not what was the matter', () => {
     expect(run(-13.5).copy.tip).toBe(VOICE_TIPS.low)
     expect(run(10.5).copy.tip).toBe(VOICE_TIPS.low)
+  })
+
+  it('a slide whose top was ended early is told that this is fine, not to think higher', () => {
+    // Home, top, home, as a round of slides is written; the singer stops two notes under the top.
+    const slideVoice: VoiceChart = { ...voice, glide: true }
+    const slideNotes: ChartNote[] = [60, 64, 60].map((midi, id) => ({ ...notes[id], midi }))
+    const slides = emptyChart({ ...chart, notes: slideNotes, voice: slideVoice })
+    const tracker = new VoiceTracker(slides, slideNotes, { sampleRate: SR })
+    tracker.seek(0)
+    for (let k = Math.round(-0.5 / HOP); k * HOP < 7.5; k++) {
+      const time = k * HOP
+      const sung = slideNotes.find((n) => time - CENTRE >= n.time && time - CENTRE < n.time + n.duration)
+      const midi = sung ? Math.min(sung.midi, 62) : null
+      const frame = midi !== null ? { freq: midiToFreq(midi), clarity: 0.95, rms: 0.05, time } : { freq: 0, clarity: 0, rms: 0.001, time }
+      tracker.frame(frame, time, { clarityThreshold: 0.85, a4: 440 })
+      tracker.advance(time)
+    }
+    tracker.advance(Number.POSITIVE_INFINITY)
+    const summary = tracker.summary()
+    expect(voiceResultCopy(summary, slides.voice)).toEqual({ line: 'You were on the note for 2 of 3 notes.', tip: VOICE_TIPS.slideLow })
+    // The same singing on a chart that is not made of slides is "under", as ever.
+    expect(voiceResultCopy(summary, chart.voice).tip).toBe(VOICE_TIPS.low)
   })
 
   it('nobody singing is not a result: the card for it says the app could not hear, and never to sing louder', () => {

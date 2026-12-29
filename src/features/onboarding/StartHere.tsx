@@ -26,9 +26,11 @@ import {
   initialWizardState,
   offersBackToGuitar,
   offersSkipSetup,
+  setUpNotice,
   skipSetup,
   stepOrder,
   summarise,
+  takeSetUpNotice,
   toSetup,
   toVoiceSetup,
   voiceSettings,
@@ -244,6 +246,16 @@ function Wizard({ instrument }: { instrument: InstrumentId }) {
   const [error, setError] = useState<string | null>(null)
   /** The easy notes the singer had when they asked to find them again: the way back while the finder is open. */
   const [kept, setKept] = useState<VoiceRange | null>(null)
+  /**
+   * A line the screen before left for this one: a reset or an import took the singer away while the
+   * singing side was showing, and the shell sent the learner here before its "done" line could be read.
+   * Read while the screen is drawn, so the first paint has it, and taken once the screen is up, so it
+   * is said once. A line that arrives later is taken as well: the shell opens this screen the moment
+   * the singer is gone, and an import says its line only when it has finished its work. Only the
+   * singing set-up does any of this: the guitar's leaves the line where it is.
+   */
+  const [arrival, setArrival] = useState(() => (voice ? setUpNotice() : null))
+  useEffect(() => (voice ? takeSetUpNotice(setArrival) : undefined), [voice])
   const order = stepOrder(hasSongs, state.experience, instrument)
   const index = order.indexOf(state.step)
   const next = () => dispatch({ type: 'next' })
@@ -327,6 +339,11 @@ function Wizard({ instrument }: { instrument: InstrumentId }) {
     case 'welcome':
       body = voice ? (
         <>
+          {arrival && (
+            <p role="status" data-testid="start-notice" className="mb-4 rounded-lg border border-line bg-panel px-3 py-2 text-sm text-slate-200">
+              {arrival}
+            </p>
+          )}
           <h1 className="text-3xl font-bold">{VOICE_SETUP_COPY.welcome.title}</h1>
           <h2 className="mt-2 text-lg text-muted">{VOICE_SETUP_COPY.welcome.question}</h2>
           <div className="mt-5 flex flex-col gap-3">

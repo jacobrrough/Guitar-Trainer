@@ -39,11 +39,15 @@ export function lessonSteps(lesson: Lesson): StepId[] {
 
 export const STEP_LABEL: Record<StepId, string> = { learn: 'Learn', tune: 'Tune up', tool: 'Try it', try: 'Try', play: 'Play', done: 'Done' }
 
-/** What a step of this lesson is called: a tool by its own name, and a song is played on a guitar and sung in a singing lesson. */
+/**
+ * What a step of this lesson is called: a tool by its own name, and a song is played on a guitar and
+ * sung in a singing lesson. The range step is "Your easy notes", not "Find your easy notes": a singer
+ * who has them from the set-up is shown them there, and only finds them again if they ask to.
+ */
 export function stepLabel(lesson: Lesson, step: StepId): string {
   if (step === 'tool') {
     const tool = lessonTool(lesson)
-    if (tool === 'range') return RANGE_COPY.title
+    if (tool === 'range') return RANGE_COPY.result.title
     if (tool === 'match') return MATCH_COPY.title
   }
   if (step === 'play') return songStepLabel(lesson)
@@ -135,9 +139,13 @@ export interface ResumeOffer {
   action: string
 }
 
-/** What a singer is told about the tool of a lesson: what comes next, the button that goes there, and what was done once it is behind them. */
+/**
+ * What a singer is told about the tool of a lesson: what comes next, the button that goes there, and
+ * what was done once it is behind them. The range step is never announced as "the app finds your easy
+ * notes": the set-up has found them, and the step shows them (see `rangeStepOpens`).
+ */
 const TOOL_RESUME = {
-  range: { next: 'Next the app finds your easy notes.', action: 'Find my easy notes', done: 'found your easy notes' },
+  range: { next: 'Next come your easy notes.', action: 'My easy notes', done: 'seen your easy notes' },
   match: { next: 'Next you hear a note and find it with your voice.', action: 'Meet the note', done: 'met the note' },
 } as const
 
@@ -167,6 +175,41 @@ export function resumeOffer(lesson: Lesson, progress: LessonProgress | null | un
       : { step, title, body: `${before} Next you play the song.`, action: 'Play the song' }
   }
   return { step, title, body: 'You have done every part of this lesson. All that is left is to finish it.', action: 'Finish the lesson' }
+}
+
+/**
+ * What the easy notes step of a singing lesson shows:
+ * - `notes`: the easy notes the singer already has, with "Keep these" first and "Find them again" second;
+ * - `first`: the range finder, for a singer who has none. There is no "Not now" on it: the rounds and
+ *   songs after this lesson need notes to be placed in, and the finder always offers a starting point;
+ * - `again`: the range finder because the singer asked for it. "Not now" leads back to the notes.
+ */
+export type RangeStepView = 'notes' | 'first' | 'again'
+
+/**
+ * Where the step opens: on the notes when the singer has some. The set-up ends with the range finder,
+ * so a beginner reaches lesson 1 minutes after sliding down to the croak and up to tight. Sent through
+ * the finder's intro again, a careful one would do both four more times on a cold voice.
+ *
+ * The trap: this is asked once, when the step opens, and the answer is kept. The finder stores its
+ * result the moment it has one, so "are there easy notes" turns true in the middle of a first walk; a
+ * screen that went by that would take the result away from under the singer. After the opening the
+ * view moves only on the singer's own taps (`rangeStepAfter`).
+ */
+export function rangeStepOpens(hasEasyNotes: boolean): RangeStepView {
+  return hasEasyNotes ? 'notes' : 'first'
+}
+
+/** The view after a tap: "Find them again" on the notes opens the finder, "Not now" in that finder leads back. Nothing else moves it. */
+export function rangeStepAfter(view: RangeStepView, tap: 'find-again' | 'not-now'): RangeStepView {
+  if (view === 'notes' && tap === 'find-again') return 'again'
+  if (view === 'again' && tap === 'not-now') return 'notes'
+  return view
+}
+
+/** Whether the finder offers "Not now": only when it was asked for, so there are notes to go back to. */
+export function offersNotNow(view: RangeStepView): boolean {
+  return view === 'again'
 }
 
 /** Fraction of scored notes that were hit (0..1); 0 when nothing was scored. */
@@ -397,21 +440,29 @@ export function courseCopy(instrument: InstrumentId, course: Lesson[]): CourseCo
   // The first singing lessons open no song yet, so "finish a lesson" would promise one too early.
   const first = course.find((l) => l.unlocks.length > 0)
   return {
-    subtitle: 'Ten short lessons, from finding your easy notes to singing your first whole song.',
+    // Not "your first whole song" as the end of the course: lesson 5 sings a whole song with its words already.
+    subtitle: 'Ten short lessons, from finding your easy notes to singing whole songs with their words.',
     songsTitle: 'Songs you can sing now',
     noSongs: first ? `Your first song appears here after lesson ${first.number}.` : 'Your songs will appear here.',
     songAction: 'Sing',
   }
 }
 
+/** The one thing that brings a song that waits: easy notes found again that hold it. An offer, never something to work at. */
+const FIND_AGAIN = 'You can find your easy notes again on the My voice page whenever you like.'
+const opensWhen = (songs: number): string => `When they hold enough notes, ${songs === 1 ? 'this song opens' : 'these songs open'}.`
+
 /**
- * Over the songs a lesson has opened that are wider than the singer's easy notes, the one line that
- * says why they wait, and the same said of a single song where it would have been sung.
+ * Over the songs a lesson has opened that are wider than the singer's easy notes, the lines that say
+ * why they wait and what opens them, and the same said of a single song where it would have been sung.
+ *
+ * "Later" alone would be a promise nothing keeps: the app never widens easy notes by itself. So every
+ * line names the way (`SING_COPY.laterOwn` says the same on the song page and in the library).
  */
 export const COMES_LATER = {
   title: 'Comes later',
-  why: (songs: number): string => `${songs === 1 ? 'This one needs' : 'These need'} a few more notes than your easy notes hold right now.`,
-  thisSong: 'This song needs a few more notes than your easy notes hold right now. You can carry on and come back to it later.',
+  why: (songs: number): string => `${songs === 1 ? 'This one needs' : 'These need'} a few more notes than your easy notes hold right now. ${FIND_AGAIN} ${opensWhen(songs)}`,
+  thisSong: `This song needs a few more notes than your easy notes hold right now. You can carry on with the lesson. ${FIND_AGAIN} ${opensWhen(1)}`,
 } as const
 
 /**

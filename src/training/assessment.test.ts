@@ -13,7 +13,7 @@ import {
   reachesMark,
   shouldStopPlacement,
 } from './assessment'
-import type { LadderSpec } from './assessment'
+import type { ApplyAttemptFn, LadderSpec } from './assessment'
 import { VOICE_LEVELS } from '../songs/vocal/levels'
 import {
   CEILING_MIN_ACCURACY,
@@ -27,6 +27,7 @@ import {
   VOICE_TEST_PASS,
 } from './constants'
 import { itemDifficulty } from './difficulty'
+import { applyAttempt } from './learner'
 import { attemptPerformance } from './performance'
 import { DEFAULT_TUNING } from './exercises/builder'
 import { exerciseParams, generateExercise } from './exercises'
@@ -467,6 +468,78 @@ describe('applyTestResults', () => {
     const out = applyTestResults(input, 'monthly', tasks, [], skills, (s) => s, 7)
     expect(out.model.profile.lastMonthlyAt).toBe(7)
     expect(out.model.profile.lastCheckpointAt).toBeUndefined()
+  })
+})
+
+describe('a check that was passed never lowers the tempo practice starts from', () => {
+  // "Step up and down": starts at 60, aims for 88. A week of practice has brought it to 80.
+  const stepwise: SkillDef = { ...def('voice.pitch.steps', 1), name: 'Step up and down', refTempo: 66, startTempo: 60, targetTempo: 88, minTempo: 54 }
+  const NOW = 30 * DAY
+  // As the Coach rates a check (coach.finishTest): by that one run, with no history.
+  const rate: ApplyAttemptFn = (s, a, skill) => applyAttempt(s, a, skill, [], a.at)
+  const practised = (tempoCeiling: number) => model({}, [state(stepwise.id, 55, { tempoCeiling, attempts: 20, confidence: 8, lastPracticedAt: NOW - DAY })])
+  /** The weekly check of that skill, sung with these notes, and what it leaves behind. */
+  function checked(learner: LearnerModel, hits: { perfects: number; goods: number; misses: number }, options?: typeof VOICE_CHECK_OPTIONS, skill = stepwise) {
+    const task = checkpointTasks(learner, [skill], [], NOW, skill.id, options)[0]
+    const result = res({ ...hits, total: hits.perfects + hits.goods + hits.misses, playedTempo: task.params.tempo, targetTempo: task.params.tempo, timingMedianMs: 5, timingStdevMs: 20 })
+    const performance = attemptPerformance(result, { isTest: true })
+    const passed = evaluateTask(task, result)
+    const run: Attempt = { ...result, at: NOW, kind: 'test', skillId: skill.id, params: task.params, difficulty: task.difficulty, performance: performance.p, accuracy: performance.acc, reliable: performance.reliable }
+    const out = applyTestResults(learner, 'checkpoint', [task], [{ taskId: task.id, passed, attempt: run }], [skill], rate, NOW, options)
+    return { tempo: task.params.tempo, passed, accuracy: performance.acc, state: out.model.skills[skill.id], headline: out.report.headline }
+  }
+
+  it('a sung check passed with every note only just in tune leaves the tempo at 80, where it used to fall to 64', () => {
+    // The sung pass mark is 0.8 and the mark that holds a tempo is 0.85: between the two the check
+    // "went well" and the next day's exercise was a fifth slower, under a card that promised faster.
+    const justInTune = checked(practised(80), { perfects: 0, goods: 10, misses: 0 }, VOICE_CHECK_OPTIONS)
+    expect(justInTune).toMatchObject({ tempo: 80, passed: true, headline: 'Check: 1 of 1 done well' })
+    expect(justInTune.accuracy).toBeCloseTo(0.8, 9)
+    expect(justInTune.state.tempoCeiling).toBe(80)
+    const nearlyClean = checked(practised(80), { perfects: 1, goods: 9, misses: 0 }, VOICE_CHECK_OPTIONS)
+    expect(nearlyClean.passed).toBe(true)
+    expect(nearlyClean.state.tempoCeiling).toBe(80)
+  })
+
+  it('a skill never practised keeps "no tempo yet": its first exercise starts at the start tempo, not under it', () => {
+    const fresh = checked(model({}, [state(stepwise.id, 30)]), { perfects: 0, goods: 10, misses: 0 }, VOICE_CHECK_OPTIONS)
+    expect(fresh).toMatchObject({ tempo: 60, passed: true })
+    // Eight tenths of 60 would be 48: under the floor of the skill, and under where everyone starts.
+    expect(fresh.state.tempoCeiling).toBe(0)
+  })
+
+  it('a check passed cleanly sets the tempo from the run, and one that was not passed lowers it, both as before', () => {
+    const clean = checked(practised(80), { perfects: 8, goods: 2, misses: 0 }, VOICE_CHECK_OPTIONS)
+    expect(clean.passed).toBe(true)
+    expect(clean.state.tempoCeiling).toBe(80)
+    // A stale tempo above the target is still brought down to what was sung.
+    expect(checked(practised(120), { perfects: 10, goods: 0, misses: 0 }, VOICE_CHECK_OPTIONS).state.tempoCeiling).toBe(88)
+    const notYet = checked(practised(80), { perfects: 0, goods: 9, misses: 1 }, VOICE_CHECK_OPTIONS)
+    expect(notYet.passed).toBe(false)
+    expect(notYet.state.tempoCeiling).toBe(64)
+  })
+
+  it('changes nothing for the guitar, where the pass mark is the mark that holds a tempo', () => {
+    const guitar: SkillDef = { ...def('fret.single-string', 1), startTempo: 60, targetTempo: 120 }
+    const learner = model({}, [state(guitar.id, 55, { tempoCeiling: 100, attempts: 20, confidence: 8 })])
+    // 80 %: not passed on the guitar, and the tempo falls to eight tenths, as it always did.
+    const eighty = checked(learner, { perfects: 0, goods: 20, misses: 0 }, undefined, guitar)
+    expect(eighty).toMatchObject({ tempo: 100, passed: false })
+    expect(eighty.state.tempoCeiling).toBe(80)
+    const passed = checked(learner, { perfects: 18, goods: 2, misses: 0 }, undefined, guitar)
+    expect(passed.passed).toBe(true)
+    expect(passed.state.tempoCeiling).toBe(100)
+  })
+
+  it('the rating and the practice count are still what the run and the rule say: only the tempo is held', () => {
+    const justInTune = checked(practised(80), { perfects: 0, goods: 10, misses: 0 }, VOICE_CHECK_OPTIONS)
+    const learner = practised(80)
+    const task = checkpointTasks(learner, [stepwise], [], NOW, stepwise.id, VOICE_CHECK_OPTIONS)[0]
+    const result = res({ perfects: 0, goods: 10, misses: 0, total: 10, playedTempo: 80, targetTempo: 80, timingMedianMs: 5, timingStdevMs: 20 })
+    const performance = attemptPerformance(result, { isTest: true })
+    const alone = rate(learner.skills[stepwise.id], { ...result, at: NOW, kind: 'test', skillId: stepwise.id, params: task.params, difficulty: task.difficulty, performance: performance.p, accuracy: performance.acc, reliable: performance.reliable }, stepwise)
+    expect(alone.tempoCeiling).toBe(64)
+    expect(justInTune.state).toEqual({ ...alone, tempoCeiling: 80, attempts: 20, lastTestedAt: NOW })
   })
 })
 

@@ -5,13 +5,14 @@
  * through it, and every block it plans is built by the real generators for the singer's range.
  */
 import { describe, expect, it } from 'vitest'
+import { perfectCents } from '../features/play/voice/judge'
 import { DEFAULT_RANGES, MIN_RANGE_SPAN } from '../music/keys'
-import { BELOW_TARGET_RATING, UNLOCK_RATING } from './constants'
+import { BELOW_TARGET_RATING, PLACEMENT_PASS_MIN_RATING, UNLOCK_RATING } from './constants'
 import { exerciseParams, generateExercise } from './exercises'
 import { DEFAULT_TUNING } from './exercises/builder'
 import { applyAttempt, applyToModel, effectiveRating, newSkillState } from './learner'
 import { attemptPerformance } from './performance'
-import { MAX_ROUNDS, VOICE_PLANNER_COPY, adaptAfterBlock, maxStepFor, nextRepStep, nextRepTempo, planSession } from './planner'
+import { MAX_ROUNDS, VOICE_PLANNER_COPY, adaptAfterBlock, maxStepFor, nextRepStep, nextRepTempo, planPlayingMinutes, planSession } from './planner'
 import type { PlannerInput } from './planner'
 import type { Attempt, Block, ExerciseBlock, GeneratedExercise, LearnerModel, Prefs, SessionPlan, SkillDef, SkillState, SongBlock, SongItemState, SongSummary } from './types'
 import { openContextOf, skillOpener } from './unlock'
@@ -44,6 +45,9 @@ const TEMPLATES: NonNullable<PlannerInput['templates']> = {
   45: { warmup: 3, focus: 7, second: 5, song: 10, review: 5 },
 }
 
+/** The day of "My voice is tired" and the day after it, whatever the singer's daily time: a warm-up, one exercise, one song. */
+const GENTLE: PlannerInput['templates'] = { 10: { warmup: 2, focus: 2, second: 0, song: 2, review: 0 }, 20: { warmup: 2, focus: 2, second: 0, song: 2, review: 0 }, 30: { warmup: 2, focus: 2, second: 0, song: 2, review: 0 }, 45: { warmup: 2, focus: 2, second: 0, song: 2, review: 0 } }
+
 /** How far up each ladder a range lets a singer go, as the Coach works it out for the planner. */
 const maxStepsFor = (range: Range): Record<string, number> => Object.fromEntries(VOICE_SKILLS.filter((s) => s.steps).map((s) => [s.id, maxStepFor(s, range)]))
 
@@ -71,11 +75,13 @@ function voiceInput(range: Range, over: Partial<PlannerInput> = {}, prefs: Parti
     idPrefix: 'voice-',
     warmupCategories: ['pitch', 'range'],
     maxBars: 8,
+    minBars: 8,
     templates: TEMPLATES,
     songSpeeds: [1],
     copy: VOICE_PLANNER_COPY,
     sameDrillBy: 'skill',
     loopWeakBars: false,
+    finishedTakeTurns: true,
     maxSteps: maxStepsFor(range),
     ...over,
   }
@@ -101,9 +107,11 @@ const sentencesOf = (plan: SessionPlan) => [...plan.blocks.map((b) => b.reason),
 
 /**
  * Words a singer's plan never uses. Nothing is "played", there are no strings, fingers or hands, and a
- * sung exercise or song is never made slower or faster (an easier day is "easier").
+ * sung exercise or song is never made slower or faster (an easier day is "easier"). A singer is asked
+ * for no goals, so nothing is said to fit them. And a level of a song has a name ("Whole tune"), which
+ * the title of its block shows: a sentence beside it never calls it by a number.
  */
-const NOT_FOR_A_SINGER = /\b(slow\w*|fast\w*|play\w*|guitar\w*|strings?|fret\w*|finger\w*|hands?|pick\w*|strum\w*)\b/i
+const NOT_FOR_A_SINGER = /\b(slow\w*|fast\w*|play\w*|guitar\w*|strings?|fret\w*|finger\w*|hands?|pick\w*|strum\w*|goals?|level \d)\b/i
 /** A tempo in numbers means something only where the tempo is what is being learned: on a block of a tempo skill. */
 const TEMPO_IN_NUMBERS = /\bbpm\b/i
 
@@ -133,8 +141,8 @@ function expectSingable(plan: SessionPlan, range: Range, where: string): void {
   for (const b of exercisesOf(plan)) {
     const skill = skillOf(b.skillId)
     const what = `${where}: ${b.kind} ${b.skillId}`
-    expect(b.params.bars, what).toBeLessThanOrEqual(8)
-    expect(b.params.bars, what).toBeGreaterThanOrEqual(1)
+    // A sung round is 8 bars, no more (a voice needs its rests) and no less (four bars can be one held note).
+    expect(b.params.bars, what).toBe(8)
     expect(b.reps, what).toBeLessThanOrEqual(MAX_ROUNDS)
     expect(b.reps, what).toBeGreaterThanOrEqual(1)
     expect(b.generatorId, what).toBe(skill.generators[0])
@@ -159,6 +167,8 @@ function expectSingable(plan: SessionPlan, range: Range, where: string): void {
     expect(ex.params.maxStep, what).toBe(b.params.maxStep)
     for (const n of [...ex.chart.notes, ...ex.chart.voice!.cues]) expect(n.midi >= range.low && n.midi <= range.high, `${what}: note ${n.midi}`).toBe(true)
     expect((ex.chart.duration - 1) / ((4 * 60) / b.tempo), what).toBeLessThanOrEqual(8 + 1e-6)
+    // No round is a single note: one note is no sample of anything.
+    expect(ex.chart.notes.length, what).toBeGreaterThanOrEqual(2)
   }
 }
 
@@ -201,6 +211,18 @@ describe('the first plan of a singer', () => {
     }
   })
 
+  it('says why the main exercise is the main exercise in a singer\'s words: nobody asked a singer for goals', () => {
+    const skipped = planSession(voiceInput(LOWER, { model: model([state('voice.pitch.match', PLACEMENT_PASS_MIN_RATING, { step: 1, attempts: 0, lastPracticedAt: undefined })]), library: SONGS }))
+    const focus = theBlock(skipped, 'focus')
+    const name = skillOf(focus.skillId).name
+    // It used to be "It is the best fit for your goals.", under "Why this?" and in "How today was planned".
+    expect(focus.reason).toBe('Your main exercise today; it is new for you. It is what your voice is ready for next.')
+    expect(skipped.explanation).toContain(`Main exercise: ${name}. It is what your voice is ready for next.`)
+    // The guitar is asked for goals, and its sentence is the one it always was.
+    const guitarWords = planSession(voiceInput(LOWER, { model: skipped.blocks.length > 0 ? model([state('voice.pitch.match', PLACEMENT_PASS_MIN_RATING, { step: 1, attempts: 0, lastPracticedAt: undefined })]) : model(), library: SONGS, copy: undefined }))
+    expect(theBlock(guitarWords, 'focus').reason).toBe('Your main exercise today; it is new for you. It is the best fit for your goals.')
+  })
+
   it('says nothing about a guitar, strings, fingers or hands, and nothing about slower or faster', () => {
     expect(sentencesOf(plan).length).toBeGreaterThan(5)
     for (const text of sentencesOf(plan)) expect(text).not.toMatch(NOT_FOR_A_SINGER)
@@ -211,9 +233,13 @@ describe('the first plan of a singer', () => {
     expect(sentencesOf(guitarWords).some((text) => NOT_FOR_A_SINGER.test(text))).toBe(true)
   })
 
-  it('can be sung as it is planned', () => {
+  it('can be sung as it is planned, and says how long that takes: under the twenty minutes asked for', () => {
     expectSingable(plan, LOWER, 'first plan')
-    expect(plan.minutes).toBe(20)
+    // Six rounds of 8 bars at 60 are under four minutes, where the template sets six aside.
+    expect(theBlock(plan, 'focus')).toMatchObject({ reps: 6, minutes: 4 })
+    expect(plan.minutes).toBe(plan.blocks.reduce((sum, b) => sum + b.minutes, 0))
+    expect(plan.minutes).toBeLessThan(20)
+    expect(Math.abs(plan.minutes - planPlayingMinutes(plan, SONGS, VOICE_SKILLS))).toBeLessThanOrEqual(plan.blocks.length / 2)
   })
 })
 
@@ -239,8 +265,8 @@ const SINGERS: { name: string; states: SkillState[]; over?: Partial<PlannerInput
     ],
     over: { lessonsDone: 10, lessonSkillIds: ['voice.pitch.match', 'voice.pitch.steps', 'voice.pitch.echo', 'voice.pitch.five-note', 'voice.pitch.hold', 'voice.interval.thirds', 'voice.range.slides'] },
   },
-  // Has sung before and skipped the course: "Match a note" starts at the unlock line on its second step (§12.18).
-  { name: 'skipped the course', states: [state('voice.pitch.match', UNLOCK_RATING, { step: 1, attempts: 0, lastPracticedAt: undefined })] },
+  // Has sung before and skipped the course: "Match a note" starts above the unlock line on its second step (`seededFirstSkill`).
+  { name: 'skipped the course', states: [state('voice.pitch.match', PLACEMENT_PASS_MIN_RATING, { step: 1, attempts: 0, lastPracticedAt: undefined })] },
   {
     // Everything open; some stored numbers are stale on purpose: a step past the end of a ladder, a tempo above the target, one far under the floor.
     name: 'far along',
@@ -254,8 +280,8 @@ const DAYS: { name: string; over: Partial<PlannerInput>; minutes?: Prefs['dailyM
   // Only someone who has practised can come back to it.
   { name: 'back after nine days', over: { daysSinceLastSession: 9 }, afterPractice: true },
   { name: 'weekly check', over: { daysSinceLastSession: 1, dueTest: 'checkpoint' } },
-  // The day after "My voice is tired": ten minutes, nothing that stretches the range.
-  { name: 'after a tired day', over: { daysSinceLastSession: 1, excludeCategories: ['range'] }, minutes: 10 },
+  // The day after "My voice is tired": a warm-up, one exercise and one song, a step easier, nothing that stretches the range.
+  { name: 'after a tired day', over: { daysSinceLastSession: 1, excludeCategories: ['range'], templates: GENTLE, stepsEasier: 1 }, minutes: 10 },
 ]
 
 describe('every plan of a singer', () => {
@@ -294,20 +320,48 @@ describe('every plan of a singer', () => {
     expect(day({ copy: undefined })).toThrow()
     expect(day({ loopWeakBars: undefined })).toThrow()
     expect(day({ maxSteps: undefined })).toThrow()
+    // The shortest round matters on the shortest block there is: the main exercise of a ten-minute day
+    // with the weekly check in it has one minute. Without the limit that is three rounds of 4 bars, and
+    // 4 bars of a long held note are one note.
+    const holding = [state('voice.pitch.match', 70, { step: 2 }), state('voice.pitch.hold', 45, { step: 2 }), state('voice.pitch.steps', 50, { tempoCeiling: 60 })]
+    const checkDay = (over: Partial<PlannerInput>) => planSession(voiceInput(LOWER, { model: model(holding), library: SONGS, daysSinceLastSession: 1, dueTest: 'checkpoint', ...over }, { dailyMinutes: 10, pinnedSkillId: 'voice.pitch.hold' }))
+    expect(theBlock(checkDay({}), 'focus')).toMatchObject({ skillId: 'voice.pitch.hold', minutes: 1, reps: 2, params: { bars: 8, step: 2 } })
+    expect(exerciseFor(theBlock(checkDay({}), 'focus'), LOWER).chart.notes).toHaveLength(2)
+    expect(() => expectSingable(checkDay({}), LOWER, 'a check day')).not.toThrow()
+    expect(theBlock(checkDay({ minBars: undefined }), 'focus')).toMatchObject({ reps: 3, params: { bars: 4 } })
+    expect(exerciseFor(theBlock(checkDay({ minBars: undefined }), 'focus'), LOWER).chart.notes).toHaveLength(1)
+    expect(() => expectSingable(checkDay({ minBars: undefined }), LOWER, 'a check day')).toThrow()
   })
 
-  it('opens with a warm-up from the skills that wake a voice up, and lasts 10, 20 or 30 minutes', () => {
-    let whole = 0
-    for (const { where, plan, minutes } of plans) {
+  it('opens with a warm-up from the skills that wake a voice up', () => {
+    for (const { where, plan } of plans) {
       const first = plan.blocks[0]
       expect(first.kind, where).toBe('warmup')
       expect(['pitch', 'range'], where).toContain(skillOf((first as ExerciseBlock).skillId).category)
-      // Every day lasts its whole time, a day back after a break included: a singer who so far knows
-      // only the very first skill recaps that one.
-      expect(plan.minutes, where).toBe(Math.min(minutes, 30))
-      whole++
     }
-    expect(whole).toBe(plans.length)
+  })
+
+  it('says how long it really lasts: every block shows the minutes its rounds or passes take, and the day is their sum', () => {
+    // It used to say the minutes of its template: "about 7 min" over a block of two, "30 min plan" over a day of seventeen.
+    const whole = (seconds: number) => Math.max(1, Math.round(seconds / 60))
+    const longest: Record<number, number> = {}
+    for (const { where, plan, minutes, day, songs } of plans) {
+      const library = songs ? SONGS : []
+      for (const b of plan.blocks) {
+        const alone = planPlayingMinutes({ blocks: [b] }, library, VOICE_SKILLS)
+        if (b.kind !== 'test') expect(b.minutes, `${where}: ${b.kind}`).toBe(whole(alone * 60))
+      }
+      expect(plan.minutes, where).toBe(plan.blocks.reduce((sum, b) => sum + b.minutes, 0))
+      expect(Math.abs(plan.minutes - planPlayingMinutes(plan, library, VOICE_SKILLS)), where).toBeLessThanOrEqual(plan.blocks.length / 2)
+      // Never more than the day that was asked for: 45 is the 30-minute day, and a gentle day is six minutes at most.
+      expect(plan.minutes, where).toBeLessThanOrEqual(day === 'after a tired day' ? 6 : Math.min(minutes, 30))
+      if (day === 'a usual day' && songs) longest[minutes] = Math.max(longest[minutes] ?? 0, plan.minutes)
+    }
+    // A longer day is a longer plan, although not by as much as its name says: a round ends after 8 bars and a block after six rounds.
+    expect(longest[10]).toBeLessThan(longest[20])
+    expect(longest[20]).toBeLessThan(longest[30])
+    expect(longest[45]).toBe(longest[30])
+    expect(longest[30]).toBeLessThan(30)
   })
 
   it('leaves the range skills out on the day after a tired voice', () => {
@@ -316,6 +370,32 @@ describe('every plan of a singer', () => {
     for (const { where, plan } of tired) for (const b of exercisesOf(plan)) expect(skillOf(b.skillId).category, `${where}: ${b.skillId}`).not.toBe('range')
     // On a usual day the same singers do get them.
     expect(plans.filter((p) => p.day === 'a usual day').some((p) => exercisesOf(p.plan).some((b) => skillOf(b.skillId).category === 'range'))).toBe(true)
+  })
+
+  it('makes the day after a tired voice shorter than the shortest usual day of the same singer, and a step easier', () => {
+    // For a singer on ten minutes a day it used to be the usual plan, block for block, under "a short, gentle day".
+    const tired = plans.filter((p) => p.day === 'after a tired day')
+    let eased = 0
+    for (const gentle of tired) {
+      const usual = plans.find((p) => p.day === 'a usual day' && p.minutes === 10 && p.singer === gentle.singer && p.range === gentle.range && p.songs === gentle.songs)!
+      const rounds = (plan: SessionPlan) => exercisesOf(plan).reduce((sum, b) => sum + b.reps, 0) + songsOf(plan).reduce((sum, b) => sum + (b.passes ?? 1), 0)
+      // (A singer always has songs: four of them fit the smallest range. With an empty library the
+      // song's time goes to the main exercise on either day, so there the two are not compared.)
+      if (gentle.songs) expect(gentle.plan.minutes, gentle.where).toBeLessThan(usual.plan.minutes)
+      if (gentle.songs) expect(rounds(gentle.plan), gentle.where).toBeLessThan(rounds(usual.plan))
+      expect(gentle.plan.blocks.map((b) => b.kind).filter((k) => k !== 'song'), gentle.where).toEqual(['warmup', 'focus'])
+      expect(songsOf(gentle.plan).length, gentle.where).toBeLessThanOrEqual(1)
+      // Every exercise on a ladder is one step under the step the singer has reached (the warm-up always is).
+      const who = SINGERS.find((x) => x.name === gentle.singer)!
+      for (const b of exercisesOf(gentle.plan)) {
+        const skill = skillOf(b.skillId)
+        if (!skill.steps) continue
+        const reached = Math.min(Math.max(0, Math.floor(who.states.find((x) => x.skillId === b.skillId)?.step ?? 0)), maxStepFor(skill, gentle.range))
+        expect(b.params.step, `${gentle.where}: ${b.kind} ${b.skillId}`).toBe(Math.max(0, reached - 1))
+        if (reached > 0 && b.kind !== 'warmup') eased++
+      }
+    }
+    expect(eased).toBeGreaterThan(5)
   })
 
   it('never warms up on the skill of the main exercise once two skills are open', () => {
@@ -400,6 +480,136 @@ describe('songs for a singer', () => {
     // One hard run: the same level once more, at the same speed.
     const again = songPlans(items(songItem(1, 2, { lastAccuracy: 0.5, bestAccuracy: 0.5, lowStreak: 1 })), one, 10)
     expect(again[0]).toMatchObject({ songId: 1, level: 2, speed: 1 })
+  })
+
+  it('name a level the way its block is titled and the song page names it, never by a number', () => {
+    // The block is titled "Hot Cross Buns · Echo two lines"; the sentence under it used to say "You sang level 1 well".
+    const one = { daysSinceLastSession: 1, library: [SONGS[0]] }
+    const reasonOf = (item: SongItemState, over: Partial<PlannerInput> = {}) => songPlans(items(item), { ...one, ...over }, 10)[0].reason
+    expect(reasonOf(songItem(1, 0, { lastAccuracy: 0.95, bestAccuracy: 0.95, fullSpeedBest: 0.95 }))).toBe('Hot Cross Buns: You sang "Echo each line" well, so next comes "Echo two lines".')
+    expect(reasonOf(songItem(1, 2, { lastAccuracy: 0.4, bestAccuracy: 0.6, lowStreak: 2 }))).toBe('Hot Cross Buns: "Whole tune" was too hard twice in a row, so we are going back to "Echo two lines".')
+    expect(reasonOf(songItem(1, 2, { lastAccuracy: 0.5, bestAccuracy: 0.5, lowStreak: 1 }))).toBe('Hot Cross Buns: "Whole tune" was hard last time, so we are taking it once more.')
+    expect(reasonOf(songItem(1, 3, { lastAccuracy: 0.87, bestAccuracy: 0.87 }))).toBe('Hot Cross Buns: "In tune" went well, so here it is once more.')
+    expect(reasonOf(songItem(1, 4, { lastAccuracy: 0.8, bestAccuracy: 0.8 }))).toBe('Hot Cross Buns: "Hold the long notes" still needs a bit more practice.')
+    // The top level has nowhere to go: it is named as itself.
+    expect(reasonOf(songItem(1, 5, { lastAccuracy: 0.95, bestAccuracy: 0.95, fullSpeedBest: 0.95 }))).toBe('Hot Cross Buns: "Performance" went well, so here it is once more.')
+    // A day back after a break: one level easier, and the line that explains the day names it too.
+    const back = planSession(voiceInput(LOWER, { model: model([state('voice.pitch.match', 70, { step: 2 })], items(songItem(1, 3, { lastAccuracy: 0.8, bestAccuracy: 0.8 }))), library: [SONGS[0]], daysSinceLastSession: 9 }))
+    expect(songsOf(back)[0]).toMatchObject({ level: 2 })
+    expect(songsOf(back)[0].reason).toBe('Hot Cross Buns: "In tune" still needs a bit more practice (one level easier today).')
+    expect(back.explanation).toContain('A song one level easier than usual: "Whole tune".')
+    // With the guitar's words the same plans number their levels, as they always did.
+    expect(songsOf(planSession(voiceInput(LOWER, { model: model([state('voice.pitch.match', 70, { step: 2 })], items(songItem(1, 0, { lastAccuracy: 0.95, bestAccuracy: 0.95, fullSpeedBest: 0.95 }))), library: [SONGS[0]], daysSinceLastSession: 1, copy: undefined })))[0].reason).toMatch(/level 1 well at full speed, so we are moving up a level/)
+  })
+})
+
+describe('"Match a note" while the skills built on it wait for it', () => {
+  const TAUGHT = ['voice.pitch.match', 'voice.pitch.steps', 'voice.pitch.echo', 'voice.pitch.five-note', 'voice.pitch.hold', 'voice.interval.thirds', 'voice.range.slides']
+  /** A graduate: everything the lessons taught is solid, and "Match a note" is where the lessons left it. */
+  const graduate = (match: number, over: Partial<SkillState> = {}): SkillState[] => [
+    state('voice.pitch.match', match, { step: 2, attempts: 6, lastPracticedAt: NOW.getTime() - 3 * DAY, ...over }),
+    state('voice.pitch.steps', 72, { tempoCeiling: 70 }),
+    state('voice.pitch.echo', 64, { step: 1 }),
+    state('voice.pitch.five-note', 66, { tempoCeiling: 66 }),
+    state('voice.pitch.hold', 63, { step: 1 }),
+    state('voice.interval.thirds', 62, { tempoCeiling: 60 }),
+    state('voice.range.slides', 65, { step: 1 }),
+  ]
+  const dayOf = (states: SkillState[], minutes: Prefs['dailyMinutes'], over: Partial<PlannerInput> = {}) =>
+    planSession(voiceInput(WIDE, { model: model(states), library: SONGS, lessonsDone: 10, lessonSkillIds: TAUGHT, daysSinceLastSession: 1, ...over }, { dailyMinutes: minutes }))
+  const UNTAUGHT = VOICE_SKILLS.filter((s) => !TAUGHT.includes(s.id)).map((s) => s.id)
+
+  it('is the main exercise, on the step reached, on a day of any length: a recap every fourth day was not enough to get there', () => {
+    for (const minutes of [10, 20, 30] as const) {
+      const plan = dayOf(graduate(41), minutes)
+      // Nothing a lesson did not teach is open yet, and only this skill holds it back.
+      const open = VOICE_SKILLS.filter(skillOpener(VOICE_SKILLS, openContextOf(model(graduate(41)), NOW.getTime(), TAUGHT))).map((x) => x.id)
+      for (const id of UNTAUGHT) expect(open, id).not.toContain(id)
+      expect(theBlock(plan, 'focus'), `${minutes} min`).toMatchObject({ skillId: 'voice.pitch.match', params: { step: 2, startStep: 2 } })
+      // It is not its own warm-up as well.
+      expect(theBlock(plan, 'warmup').skillId, `${minutes} min`).not.toBe('voice.pitch.match')
+      expectSingable(plan, WIDE, `graduate, ${minutes} min`)
+    }
+  })
+
+  it('takes its turn with the other exercises: after two days as the main exercise another one comes', () => {
+    const plan = dayOf(graduate(41), 20, { recentFocusSkillIds: ['voice.pitch.match', 'voice.pitch.match'] })
+    expect(theBlock(plan, 'focus').skillId).not.toBe('voice.pitch.match')
+  })
+
+  describe('once it is all that a new skill waits for', () => {
+    // "Quick notes" builds on "Five notes" and "Small jumps", and through them on "Step up and down" and
+    // "Match a note"; "Chord notes up to the top" on "Small jumps" and "Slides", and so on the same two.
+    // Here "Hold a note steady" is first by the usual priority: lowest rated, longest ago.
+    const waiting = (steps: number): SkillState[] => [
+      state('voice.pitch.match', 55, { step: 2, attempts: 12 }),
+      state('voice.pitch.steps', steps, { tempoCeiling: 70, lastPracticedAt: NOW.getTime() - 3 * DAY }),
+      state('voice.pitch.five-note', 80, { tempoCeiling: 80 }),
+      state('voice.interval.thirds', 63, { tempoCeiling: 60, lastPracticedAt: NOW.getTime() - 2 * DAY }),
+      state('voice.pitch.hold', 35, { step: 1, lastPracticedAt: NOW.getTime() - 6 * DAY }),
+      state('voice.pitch.echo', 62, { step: 1 }),
+      state('voice.range.slides', 61, { step: 1 }),
+    ]
+    const heldByMatchAlone = (states: SkillState[]) => {
+      const learner = model(states)
+      const now = openContextOf(learner, NOW.getTime(), TAUGHT)
+      const withMatch = openContextOf({ ...learner, skills: { ...learner.skills, 'voice.pitch.match': { ...learner.skills['voice.pitch.match'], rating: UNLOCK_RATING } } }, NOW.getTime(), TAUGHT)
+      const open = skillOpener(VOICE_SKILLS, now)
+      const then = skillOpener(VOICE_SKILLS, withMatch)
+      return VOICE_SKILLS.filter((x) => !open(x) && then(x)).map((x) => x.id)
+    }
+
+    it('goes first, ahead of a skill with a higher priority: every round of it is a round towards something new', () => {
+      // On ten-minute days it took its turn about one day in five, and five skills waited two weeks and
+      // more for it alone while everything else they build on was solid.
+      expect(heldByMatchAlone(waiting(62))).toEqual(['voice.interval.triad', 'voice.pitch.runs'])
+      for (const minutes of [10, 20, 30] as const) {
+        const plan = dayOf(waiting(62), minutes)
+        const focus = theBlock(plan, 'focus')
+        expect(focus.skillId, `${minutes} min`).toBe('voice.pitch.match')
+        // The reason says what is true of it, in a singer's words.
+        expect(focus.reason, `${minutes} min`).toBe('Your main exercise today; you last practised it 1 day ago. The next exercises build on it.')
+        expect(plan.explanation, `${minutes} min`).toContain('Main exercise: Match a note. The next exercises build on it.')
+        for (const text of sentencesOf(plan)) expect(text).not.toMatch(NOT_FOR_A_SINGER)
+        expectSingable(plan, WIDE, `waiting for match, ${minutes} min`)
+      }
+    })
+
+    it('takes its usual turn while something else is still on its way: then a round of it opens nothing yet', () => {
+      // "Step up and down" is under the line too, so "Quick notes" waits for both.
+      expect(heldByMatchAlone(waiting(50))).toEqual([])
+      for (const minutes of [10, 20, 30] as const) expect(theBlock(dayOf(waiting(50), minutes), 'focus').skillId, `${minutes} min`).toBe('voice.pitch.hold')
+    })
+
+    it('still leaves every third day to another exercise, and is no warm-up of its own block', () => {
+      const third = dayOf(waiting(62), 10, { recentFocusSkillIds: ['voice.pitch.match', 'voice.pitch.match'] })
+      expect(theBlock(third, 'focus').skillId).toBe('voice.pitch.hold')
+      expect(theBlock(third, 'focus').reason).toMatch(/Next in line, so your practice stays varied\.$/)
+      expect(theBlock(dayOf(waiting(62), 10), 'warmup').skillId).not.toBe('voice.pitch.match')
+    })
+
+    it('a pin still wins, and so does a day that leaves its area out', () => {
+      const pinned = planSession(voiceInput(WIDE, { model: model(waiting(62)), library: SONGS, lessonsDone: 10, lessonSkillIds: TAUGHT, daysSinceLastSession: 1 }, { dailyMinutes: 10, pinnedSkillId: 'voice.pitch.echo' }))
+      expect(theBlock(pinned, 'focus').skillId).toBe('voice.pitch.echo')
+      expect(theBlock(dayOf(waiting(62), 10, { excludeCategories: ['pitch'] }), 'focus').skillId).not.toBe('voice.pitch.match')
+    })
+  })
+
+  it('is behind the singer again once it has reached the line: a warm-up now and then, and a recap', () => {
+    for (const minutes of [10, 20, 30] as const) {
+      const plan = dayOf(graduate(UNLOCK_RATING), minutes)
+      expect(theBlock(plan, 'focus').skillId, `${minutes} min`).not.toBe('voice.pitch.match')
+      expect(plan.blocks.filter((b) => b.kind === 'second').map((b) => (b as ExerciseBlock).skillId), `${minutes} min`).not.toContain('voice.pitch.match')
+    }
+  })
+
+  it('is not brought back by rust alone: a skill that was solid and has only rested is the warm-up, as before', () => {
+    // 62 stored, 16 days without practice: under the line by rust, not by what was sung.
+    const rested = graduate(62, { lastPracticedAt: NOW.getTime() - 30 * DAY })
+    expect(effectiveRating(rested[0], NOW.getTime())).toBeLessThan(UNLOCK_RATING)
+    const plan = dayOf(rested, 20)
+    expect(theBlock(plan, 'warmup').skillId).toBe('voice.pitch.match')
+    expect(theBlock(plan, 'focus').skillId).not.toBe('voice.pitch.match')
   })
 })
 
@@ -581,5 +791,261 @@ describe('a singer who sings every round cleanly', () => {
     // The first days belong to the one skill everything is built on.
     expect(firstDay['voice.pitch.match']).toBe(0)
     expect(Object.values(firstDay).filter((d) => d === 0)).toHaveLength(1)
+  })
+})
+
+describe('a singer with one skill left to finish', () => {
+  // Everything at the top but "Hold a note steady" on its last step (8 beats inside 35 cents, two notes
+  // a round), which a voice that spreads by 25 cents can stay on for weeks. It was the main exercise
+  // every day then, twenty days and more running, and a thirty-minute day had no second exercise.
+  const HOLD = 'voice.pitch.hold'
+  const statesOf = (last: Record<string, number>): SkillState[] =>
+    VOICE_SKILLS.map((x) =>
+      x.id === HOLD
+        ? state(x.id, 77, { step: 3, lastPracticedAt: last[x.id] })
+        : state(x.id, 100, { step: x.steps ? x.steps.length - 1 : undefined, tempoCeiling: x.steps ? 0 : x.targetTempo, lastPracticedAt: last[x.id] }),
+    )
+  /** Day after day, every planned exercise counted as sung, the ratings left where they are. */
+  function daysOf(count: number, minutes: Prefs['dailyMinutes'], over: Partial<PlannerInput> = {}): SessionPlan[] {
+    const last: Record<string, number> = Object.fromEntries(VOICE_SKILLS.map((x) => [x.id, NOW.getTime() - DAY]))
+    const mains: string[] = []
+    const plans: SessionPlan[] = []
+    for (let day = 0; day < count; day++) {
+      const now = new Date(NOW.getTime() + day * DAY)
+      const plan = planSession(voiceInput(WIDE, { model: model(statesOf(last)), library: SONGS, now, daysSinceLastSession: 1, recentFocusSkillIds: mains.slice(-2).reverse(), ...over }, { dailyMinutes: minutes }))
+      for (const b of exercisesOf(plan)) last[b.skillId] = now.getTime()
+      mains.push(theBlock(plan, 'focus').skillId)
+      plans.push(plan)
+    }
+    return plans
+  }
+  const mainsOf = (plans: SessionPlan[]) => plans.map((plan) => theBlock(plan, 'focus').skillId)
+
+  it('does not get it as the main exercise day after day: after two days a finished skill takes a turn, the one that has waited longest', () => {
+    for (const minutes of [10, 20, 30] as const) {
+      const plans = daysOf(12, minutes)
+      const mains = mainsOf(plans)
+      // Two days of it, then a day of something else, and so on.
+      expect(mains.map((id) => (id === HOLD ? 'hold' : 'other')), `${minutes} min`).toEqual(['hold', 'hold', 'other', 'hold', 'hold', 'other', 'hold', 'hold', 'other', 'hold', 'hold', 'other'])
+      // The days between go round the finished skills: four days, four different exercises.
+      const between = mains.filter((id) => id !== HOLD)
+      expect(new Set(between).size, `${minutes} min`).toBe(4)
+      plans.forEach((plan, day) => {
+        expectSingable(plan, WIDE, `one skill left, ${minutes} min, day ${day}`)
+        const focus = theBlock(plan, 'focus')
+        if (focus.skillId !== HOLD) expect(focus.reason, `day ${day}`).toMatch(/Next in line, so your practice stays varied\.$/)
+        // A finished skill is sung where it was finished: on its last step, or at its target.
+        const skill = skillOf(focus.skillId)
+        if (skill.steps) expect(focus.params.step, `day ${day}`).toBe(Math.min(skill.steps.length - 1, maxStepFor(skill, WIDE)))
+        else expect(focus.tempo, `day ${day}`).toBe(skill.targetTempo)
+      })
+    }
+  })
+
+  it('keeps the second exercise of a long day: a finished skill by turns, and the skill that is left on the days between', () => {
+    const plans = daysOf(12, 30)
+    const seconds = plans.map((plan) => theBlock(plan, 'second')?.skillId)
+    expect(seconds.every((id) => id !== undefined)).toBe(true)
+    plans.forEach((plan, day) => {
+      const main = theBlock(plan, 'focus').skillId
+      // Never the same exercise twice in one day, and the skill that is left is sung every day.
+      expect(seconds[day], `day ${day}`).not.toBe(main)
+      expect([main, seconds[day]], `day ${day}`).toContain(HOLD)
+    })
+    expect(new Set(seconds.filter((id) => id !== HOLD)).size).toBeGreaterThanOrEqual(4)
+  })
+
+  it('is the plan it always was without the option: the one skill that is left, every day, and no second exercise', () => {
+    // What the guitar does, and keeps doing: nothing here is switched on by default.
+    for (const off of [{ finishedTakeTurns: undefined }, { finishedTakeTurns: false }]) {
+      expect(mainsOf(daysOf(6, 20, off))).toEqual([HOLD, HOLD, HOLD, HOLD, HOLD, HOLD])
+      expect(daysOf(3, 30, off).map((plan) => plan.blocks.some((b) => b.kind === 'second'))).toEqual([false, false, false])
+    }
+  })
+
+  it('changes nothing while two skills are still open: they take turns with each other, as before', () => {
+    const two = (last: Record<string, number>) => statesOf(last).map((st) => (st.skillId === 'voice.range.slides' ? { ...st, rating: 70 } : st))
+    const plan = (over: Partial<PlannerInput>) => planSession(voiceInput(WIDE, { model: model(two({})), library: SONGS, daysSinceLastSession: 1, recentFocusSkillIds: [HOLD, HOLD], ...over }, { dailyMinutes: 30 }))
+    expect(plan({})).toEqual(plan({ finishedTakeTurns: false }))
+    expect(theBlock(plan({}), 'focus').skillId).toBe('voice.range.slides')
+    expect(theBlock(plan({}), 'second').skillId).toBe(HOLD)
+  })
+})
+
+describe('a singer who has finished every skill', () => {
+  it('still gets a different main exercise from day to day, and every skill comes round within the week: the one that has waited longest goes first', () => {
+    // With every rating at 100 every priority is zero. The order of the list then decided, and the main
+    // exercise was "Step up and down" two days in three and "Five notes" the third, for good.
+    const last: Record<string, number> = Object.fromEntries(VOICE_SKILLS.map((x) => [x.id, NOW.getTime() - DAY]))
+    const mains: string[] = []
+    const seconds: string[] = []
+    const sung: string[][] = []
+    for (let day = 0; day < 20; day++) {
+      const now = new Date(NOW.getTime() + day * DAY)
+      const states = VOICE_SKILLS.map((x) => state(x.id, 100, { step: x.steps ? x.steps.length - 1 : undefined, tempoCeiling: x.steps ? 0 : x.targetTempo, lastPracticedAt: last[x.id] }))
+      const plan = planSession(voiceInput(WIDE, { model: model(states), library: SONGS, now, daysSinceLastSession: 1, recentFocusSkillIds: mains.slice(-2).reverse() }, { dailyMinutes: 30 }))
+      expectSingable(plan, WIDE, `day ${day}`)
+      for (const b of exercisesOf(plan)) last[b.skillId] = now.getTime()
+      mains.push(theBlock(plan, 'focus').skillId)
+      seconds.push(theBlock(plan, 'second').skillId)
+      sung.push(exercisesOf(plan).map((b) => b.skillId))
+    }
+    expect(new Set(mains).size).toBeGreaterThanOrEqual(4)
+    expect(new Set(seconds).size).toBeGreaterThanOrEqual(4)
+    for (let i = 1; i < mains.length; i++) expect(mains[i], `day ${i}`).not.toBe(mains[i - 1])
+    // Main exercise, second exercise and recap between them go round all twelve: any five days in a row hold every skill.
+    for (let from = 0; from + 5 <= sung.length; from++) {
+      const window = new Set(sung.slice(from, from + 5).flat())
+      for (const skill of VOICE_SKILLS) expect(window.has(skill.id), `${skill.id} from day ${from}`).toBe(true)
+    }
+  })
+})
+
+describe('singers with an ordinary voice, weeks of daily plans', () => {
+  /** A seeded stream of numbers from 0 to 1 (mulberry32): the same singer on every run of the tests. */
+  function stream(seed: number): () => number {
+    let a = seed >>> 0
+    return () => {
+      a = (a + 0x6d2b79f5) | 0
+      let t = Math.imul(a ^ (a >>> 15), 1 | a)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+  /** A singer whose every note is off by a normal error of `cents`, judged by the exercise's own band: nothing is made harder or easier. */
+  function singerWith(cents: number, seed: number): (ex: GeneratedExercise) => { perfects: number; goods: number; misses: number } {
+    const rnd = stream(seed)
+    const normal = () => Math.sqrt(-2 * Math.log(Math.max(1e-12, rnd()))) * Math.cos(2 * Math.PI * rnd())
+    return (ex) => {
+      const judge = ex.chart.voice!.judge
+      const hits = { perfects: 0, goods: 0, misses: 0 }
+      for (let i = 0; i < ex.chart.notes.length; i++) {
+        const off = Math.abs(cents * normal())
+        if (off <= perfectCents(judge)) hits.perfects++
+        else if (off <= judge.band) hits.goods++
+        else hits.misses++
+      }
+      return hits
+    }
+  }
+  const TAUGHT = ['voice.pitch.match', 'voice.pitch.steps', 'voice.pitch.echo', 'voice.pitch.five-note', 'voice.pitch.hold', 'voice.interval.thirds', 'voice.range.slides']
+  const MATCH = 'voice.pitch.match'
+
+  /** Day after day as the block runner does it: plan, build every round for the range, rate it, follow it with the next step or tempo. */
+  function weeks(start: SkillState[], days: number, sing: ReturnType<typeof singerWith>, taught: string[] = [], minutes: Prefs['dailyMinutes'] = 20) {
+    let learner = model(start)
+    const history: Record<string, Attempt[]> = {}
+    const practiceDays: Record<string, number> = {}
+    let recentFocus: string[] = []
+    let recentRecap: string[] = []
+    const firstDay: Record<string, number> = {}
+    let lowestMatch = Infinity
+    const closedAgain: string[] = []
+    let openBefore: string[] = []
+    /** Days that began with a skill closed for want of "Match a note" alone: with it at the line the skill would be open. */
+    let heldByMatchAlone = 0
+    for (let day = 0; day < days; day++) {
+      const now = new Date(NOW.getTime() + day * DAY)
+      const open = VOICE_SKILLS.filter(skillOpener(VOICE_SKILLS, openContextOf(learner, now.getTime(), taught))).map((x) => x.id)
+      for (const id of openBefore) if (!open.includes(id)) closedAgain.push(`${id} on day ${day}`)
+      openBefore = open
+      const match = learner.skills[MATCH]
+      if (match && match.rating < UNLOCK_RATING) {
+        const atTheLine = openContextOf({ ...learner, skills: { ...learner.skills, [MATCH]: { ...match, rating: UNLOCK_RATING } } }, now.getTime(), taught)
+        if (VOICE_SKILLS.filter(skillOpener(VOICE_SKILLS, atTheLine)).some((x) => !open.includes(x.id))) heldByMatchAlone++
+      }
+      let plan = planSession(
+        voiceInput(
+          WIDE,
+          { model: learner, now, daysSinceLastSession: day === 0 ? undefined : 1, practiceDays, recentFocusSkillIds: recentFocus, recentRecapSkillIds: recentRecap, lessonsDone: taught.length > 0 ? 10 : 0, lessonSkillIds: taught, library: SONGS },
+          { dailyMinutes: minutes },
+        ),
+      )
+      const sung = new Set<string>()
+      for (const planned of exercisesOf(plan)) {
+        const block = exercisesOf(plan).find((b) => b.id === planned.id)!
+        const skill = skillOf(block.skillId)
+        let tempo = block.tempo
+        let step = block.params.step as number | undefined
+        let last: Attempt | undefined
+        for (let rep = 0; rep < block.reps; rep++) {
+          const ex = exerciseFor({ ...block, tempo }, WIDE, step === undefined ? {} : { step })
+          const run = runOf(ex, sing(ex), now.getTime() + sung.size * 600_000 + rep * 60_000, block.kind === 'warmup' ? 'warmup' : block.kind === 'review' ? 'review' : 'practice')
+          learner = applyToModel(learner, run, skill, history[skill.id] ?? [])
+          history[skill.id] = [...(history[skill.id] ?? []), run].slice(-10)
+          last = run
+          if (skill.steps) step = nextRepStep(step ?? 0, run.accuracy, block.params.startStep as number, typeof block.params.maxStep === 'number' ? block.params.maxStep : skill.steps.length - 1)
+          else tempo = nextRepTempo(tempo, run.accuracy, block.params.startTempo as number, skill.targetTempo, false, skill.minTempo)
+        }
+        sung.add(skill.id)
+        firstDay[skill.id] ??= day
+        if (last) plan = adaptAfterBlock(plan, block.id, last, attemptPerformance(last), VOICE_SKILLS)
+      }
+      for (const id of sung) practiceDays[id] = (practiceDays[id] ?? 0) + 1
+      recentFocus = [theBlock(plan, 'focus').skillId, ...recentFocus].slice(0, 3)
+      recentRecap = [...exercisesOf(plan).filter((b) => b.kind === 'review').map((b) => b.skillId), ...recentRecap].slice(0, 3)
+      lowestMatch = Math.min(lowestMatch, learner.skills[MATCH]?.rating ?? 0)
+    }
+    return { learner, firstDay, lowestMatch, closedAgain, heldByMatchAlone }
+  }
+
+  // A spread of 25 to 35 cents is an untrained voice that holds a tune. Each case is one singer for six weeks.
+  const SINGERS_AT = [25, 30, 35].flatMap((cents) => [1, 2].map((seed) => [cents, 1000 * cents + seed] as const))
+
+  it.each(SINGERS_AT)('skipped the course, %i cents: what the set-up opened stays open, and nobody is kept to two exercises', (cents, seed) => {
+    const seeded = [state(MATCH, PLACEMENT_PASS_MIN_RATING, { step: 1, attempts: 0, lastPracticedAt: undefined })]
+    const { firstDay, lowestMatch, closedAgain } = weeks(seeded, 42, singerWith(cents, seed))
+    // Hold, Slides and Echo wait for nothing but "Match a note": they are in the plan within the first days...
+    for (const id of ['voice.pitch.hold', 'voice.range.slides', 'voice.pitch.echo']) expect(firstDay[id], id).toBeLessThanOrEqual(4)
+    // ...and nothing that was open is closed again. (Seeded on the line and with no floor under a step,
+    // "Match a note" sank on its easier warm-up step and as it was promoted, and the plan shrank to two exercises.)
+    expect(closedAgain).toEqual([])
+    expect(lowestMatch).toBeGreaterThanOrEqual(UNLOCK_RATING)
+    // Six weeks on, every skill has had its turn.
+    for (const skill of VOICE_SKILLS) expect(firstDay[skill.id], `${skill.id} was never planned`).toBeDefined()
+  })
+
+  it.each(SINGERS_AT)('finished the course, %i cents: "Match a note" gets to the line and the skills no lesson taught follow', (cents, seed) => {
+    // Where the ten lessons leave such a singer: everything they taught is under way, nothing is solid yet.
+    const graduate = [
+      state(MATCH, 41, { step: 2, attempts: 6 }),
+      state('voice.pitch.steps', 30, { attempts: 3 }),
+      state('voice.pitch.echo', 33, { step: 0, attempts: 3 }),
+      state('voice.pitch.five-note', 35, { attempts: 3 }),
+      state('voice.pitch.hold', 31, { step: 0, attempts: 3 }),
+      state('voice.interval.thirds', 45, { attempts: 3 }),
+      state('voice.range.slides', 33, { step: 0, attempts: 3 }),
+    ]
+    const { learner, firstDay, closedAgain } = weeks(graduate, 42, singerWith(cents, seed), TAUGHT)
+    expect(learner.skills[MATCH].rating).toBeGreaterThanOrEqual(UNLOCK_RATING)
+    expect(closedAgain).toEqual([])
+    // Of the five skills no lesson taught, the first comes within four weeks and at least three within six.
+    const untaught = VOICE_SKILLS.filter((x) => !TAUGHT.includes(x.id)).map((x) => firstDay[x.id])
+    expect(Math.min(...untaught.filter((d) => d !== undefined))).toBeLessThanOrEqual(28)
+    expect(untaught.filter((d) => d !== undefined).length).toBeGreaterThanOrEqual(3)
+  })
+
+  it.each(SINGERS_AT)('finished the course, ten minutes a day, %i cents: the skills no lesson taught do not wait long for "Match a note" alone', (cents, seed) => {
+    // Ten minutes is where the set-up starts everyone, and such a day has one exercise and no recap.
+    // With "Match a note" only a warm-up once a week, most of these singers met nothing new in six weeks;
+    // taking its turn by the usual priority, the new skills still waited up to two weeks for it alone.
+    const graduate = [
+      state(MATCH, 41, { step: 1, attempts: 6 }),
+      state('voice.pitch.steps', 30, { attempts: 3 }),
+      state('voice.pitch.echo', 33, { step: 0, attempts: 3 }),
+      state('voice.pitch.five-note', 35, { attempts: 3 }),
+      state('voice.pitch.hold', 31, { step: 0, attempts: 3 }),
+      state('voice.interval.thirds', 45, { attempts: 3 }),
+      state('voice.range.slides', 33, { step: 0, attempts: 3 }),
+    ]
+    const { learner, firstDay, closedAgain, heldByMatchAlone } = weeks(graduate, 42, singerWith(cents, seed), TAUGHT, 10)
+    const untaught = VOICE_SKILLS.filter((x) => !TAUGHT.includes(x.id)).map((x) => firstDay[x.id])
+    expect(learner.skills[MATCH].rating).toBeGreaterThanOrEqual(UNLOCK_RATING)
+    expect(closedAgain).toEqual([])
+    // Once it is all a new skill waits for it goes first, so that wait is a few days at most...
+    expect(heldByMatchAlone).toBeLessThanOrEqual(3)
+    // ...the first of the five comes within three weeks, and all of them within six.
+    expect(untaught.every((d) => d !== undefined), `first days: ${untaught.join(', ')}`).toBe(true)
+    expect(Math.min(...untaught)).toBeLessThanOrEqual(21)
   })
 })

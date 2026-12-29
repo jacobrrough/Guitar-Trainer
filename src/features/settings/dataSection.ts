@@ -1,15 +1,17 @@
 /**
  * Helpers for the Settings page that need no screen to be tried out: the "Your data" card (file name,
- * status lines, what happens after an import), the words of the "Singing" card, and the words of the
- * sound-sync dialog for each instrument.
+ * status lines, what happens before and after an import), the words of the "Singing" card and of the
+ * line under the speaker switch, and the words of the sound-sync dialog for each instrument.
  */
 import { voiceEnabled } from '../../app/features'
+import { installBackupSongs } from '../../songs/refresh'
 import { installVocalSongs } from '../../songs/vocal/install'
-import { importTrainingData, peekProfile } from '../../training/store'
+import { importTrainingData, peekProfile, resetTrainingData, songsBackupNeeds } from '../../training/store'
 import type { InstrumentId, Profile } from '../../training/types'
 import { voiceIsSetUp } from '../../training/voicePlan'
+import { leaveSetUpNotice } from '../onboarding/wizardState'
 import { calibrationAdvice } from './calibration'
-import { backupContents, type BackupContents } from './importConfirm'
+import { IMPORT_DONE_FOR_SET_UP, backupContents, importMayEndInSetUp, resetDone, resetMayEndInSetUp, resetSide, type BackupContents, type ResetScope } from './importConfirm'
 
 function pad(n: number): string {
   return n.toString().padStart(2, '0')
@@ -97,6 +99,11 @@ export function wantsSongsToSing(voiceOn: boolean, singer: Pick<Profile, 'experi
 
 /** What restoring a backup is made of. The screens use the device's own (`restoreBackup` without a second argument). */
 export interface RestoreSteps {
+  /**
+   * Writes the bundled songs the file's progress hangs on, where this device does not have them yet.
+   * Run before the import, which sends each row to its song. Left out, no song is written first.
+   */
+  songsFirst?(json: string): Promise<void>
   /** Replaces the training data with the file's; resolves to the rows put in. */
   importData(json: string): Promise<{ attempts: number; skills: number }>
   /** Whether a singer who needs the songs to sing is on the device now. Asked after the import, of what it left. */
@@ -105,29 +112,90 @@ export interface RestoreSteps {
 }
 
 const ON_THIS_DEVICE: RestoreSteps = {
+  songsFirst: (json) => installBackupSongs(songsBackupNeeds(json)),
   importData: importTrainingData,
   singerIsSetUp: async () => wantsSongsToSing(voiceEnabled(), await peekProfile('voice')),
   installSongs: installVocalSongs,
 }
 
+/** Said in place of an import whose songs could not be written first. Nothing has been replaced at that point. */
+export const SONGS_NOT_READY = 'We could not get the songs for this backup ready, so nothing was changed. Please try again.'
+
 /**
- * Imports a backup, and then sees to the songs to sing. A backup holds no songs. The rows of the songs
- * to sing are tiny and are written again here, so a singer restored onto a new phone finds a library
- * and not an empty page. It runs after every import, of either kind of file: a guitar backup leaves the
- * singer of this device in place, and that singer needs the songs just the same.
+ * Imports a backup, with the songs seen to on both sides of it. A backup holds no songs, and its song
+ * progress names songs.
  *
- * A file that is refused throws as the import does, and nothing else happens. If only the songs could
- * not be written, the import still stands and is reported as done: every song is written the first
- * time it is opened anyway.
+ * Before the import, the bundled songs the file names are written where they are missing: the guitar's
+ * starter songs, then the songs that were sung. The import sends each row to its song on this device,
+ * and a row whose song is not here is left out, so the songs have to be here first. If they cannot be
+ * written the restore stops there, before anything is replaced, and says so (`SONGS_NOT_READY`): the
+ * learner still has the file and everything on the device.
+ *
+ * After the import, the rest of the songs to sing. Their rows are tiny and are written again here, so
+ * a singer restored onto a new phone finds a library and not an empty page. That runs after every
+ * import, of either kind of file: a guitar backup leaves the singer of this device in place, and that
+ * singer needs the songs just the same. If only these could not be written, the import still stands and
+ * is reported as done: every song is written the first time it is opened anyway.
+ *
+ * A file that is refused throws as the import does, and nothing else happens.
+ *
+ * `imported` is called the moment the data is in, before the songs are seen to. A screen that has a
+ * line to hand on does it there (`leaveSetUpNotice`): the shell may take the screen away a moment later.
  */
-export async function restoreBackup(json: string, steps: RestoreSteps = ON_THIS_DEVICE): Promise<{ attempts: number; skills: number }> {
+export async function restoreBackup(
+  json: string,
+  steps: RestoreSteps = ON_THIS_DEVICE,
+  imported?: (counts: { attempts: number; skills: number }) => void,
+): Promise<{ attempts: number; skills: number }> {
+  try {
+    await steps.songsFirst?.(json)
+  } catch {
+    throw new Error(SONGS_NOT_READY)
+  }
   const counts = await steps.importData(json)
+  imported?.(counts)
   try {
     if (await steps.singerIsSetUp()) await steps.installSongs()
   } catch {
     // The training data is in. A missing song row is made when the song is first asked for.
   }
   return counts
+}
+
+/**
+ * Resets training data (one side, or everything) and resolves to the line that says so. `showing` is
+ * the side on screen. Where the reset takes the singer away while the singing side is showing, the same
+ * line is left for the singing set-up, which the shell opens next (`resetMayEndInSetUp`): the moment the
+ * reset is done, with nothing waited for in between, because the shell does not wait either.
+ * Both data screens (Settings and Progress) reset through this.
+ */
+export async function resetAndSay(
+  scope: ResetScope | undefined,
+  showing: InstrumentId,
+  tools: { reset(side: InstrumentId | undefined): Promise<void>; leave(line: string): void } = { reset: resetTrainingData, leave: leaveSetUpNotice },
+): Promise<string> {
+  await tools.reset(resetSide(scope))
+  const line = resetDone(scope)
+  if (resetMayEndInSetUp(scope, showing)) tools.leave(line)
+  return line
+}
+
+/**
+ * `restoreBackup` for a screen: `backup` is what the picked file holds and `showing` the side on screen.
+ * An import that may take the singer away while the singing side is showing leaves a line for the
+ * singing set-up as soon as the data is in (`importMayEndInSetUp`). Should the singer still be there
+ * afterwards the learner stays on the screen and reads its own line, and the one left behind lapses.
+ */
+export function restoreAndSay(
+  json: string,
+  backup: BackupContents | null | undefined,
+  showing: InstrumentId,
+  steps?: RestoreSteps,
+  leave: (line: string) => void = leaveSetUpNotice,
+): Promise<{ attempts: number; skills: number }> {
+  return restoreBackup(json, steps, () => {
+    if (importMayEndInSetUp(backup, showing)) leave(IMPORT_DONE_FOR_SET_UP)
+  })
 }
 
 /** What the "Singing" card of Settings says. Kept here so one test can read every word. */
@@ -139,6 +207,17 @@ export const SINGING_CARD = {
   headphones: 'I use headphones',
   headphonesOn: 'You hear the guide voice and the chords while you sing. If the microphone ever picks them up from a speaker, that run is not counted and this switches itself off again.',
   headphonesOff: 'Without headphones you sing to a click and your starting note, so the microphone hears only you. Turn this on when you wear headphones.',
+} as const
+
+/**
+ * The line under the speaker switch of the "Sound" card, shown once somebody can sing. The switch and
+ * the words above it are the guitar's and stay letter for letter; right under the card, the Singing
+ * card gives a singer without headphones another remedy, so this line says whose switch it is.
+ * It does not say the switch does nothing for a sung run: the microphone is still opened the way the
+ * switch says, and what that does to a held note has not been tried on a phone.
+ */
+export const SOUND_CARD = {
+  whose: 'This switch is for playing guitar. Singing does not need it: without headphones you sing to a click and your starting note.',
 } as const
 
 /** Everything the sound-sync dialog says. A piece of three is one sentence whose middle part is set in bold. */

@@ -82,6 +82,13 @@ export const BAND_THRESHOLDS: { band: MasteryBand; min: number }[] = [
   { band: 'learning', min: 20 },
   { band: 'new', min: 0 },
 ]
+/**
+ * The stages of a skill in plain words: what the skill map and a result card show in plain mode, and
+ * what a singer's milestone calls the stage it announces. One table, read by all of them, so that
+ * "Solid" never names two different stages on one page (a milestone used to say "Developing" where the
+ * map said "Solid", and "Solid" where the map said "Strong").
+ */
+export const PLAIN_STAGE_NAMES: Record<MasteryBand, string> = { new: 'New', learning: 'Learning', developing: 'Solid', solid: 'Strong', mastered: 'Mastered' }
 export const UNLOCK_RATING = 60
 
 /** Review scheduling (docs §4.4). */
@@ -142,6 +149,13 @@ export const REP_FALLBACK_ACCURACY = 0.6
 export const STEP_UP_CLEAN_RUNS = 2
 /** ...and this many runs in a row under REP_FALLBACK_ACCURACY, on the step reached or below it, go back one. */
 export const STEP_DOWN_LOW_RUNS = 3
+/**
+ * A round of a step skill with at least this many notes counts in full for the rating; a shorter one
+ * counts for its share (two notes: half). Four is what a round of the first step holds. The long holds
+ * fit only two notes into the eight bars a sung round may last, and one missed note of two moved the
+ * rating as far as half a round of four missed.
+ */
+export const STEP_ROUND_FULL_NOTES = 4
 
 /** Focus selection (docs §6.3). */
 export const GOAL_WEIGHT_MATCH = 1.5

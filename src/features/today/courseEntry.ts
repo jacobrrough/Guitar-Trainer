@@ -14,7 +14,8 @@ export interface CourseEntry {
 /** What the card says about a course nobody has started, and what a finished one is still good for. */
 const COURSE_WORDS = {
   guitar: { leadsTo: 'from holding the guitar to playing your first songs', lookUp: 'like how to hold a chord' },
-  voice: { leadsTo: 'from finding your easy notes to singing your first whole song', lookUp: 'like how to breathe for a long note' },
+  // The same words as the course page (`courseCopy`). Not "your first whole song": lesson 5 sings one already.
+  voice: { leadsTo: 'from finding your easy notes to singing whole songs with their words', lookUp: 'like how to breathe for a long note' },
 } as const
 
 /**

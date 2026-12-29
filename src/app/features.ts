@@ -16,3 +16,15 @@ export function voiceEnabled(): boolean {
     return false
   }
 }
+
+/**
+ * Whether this device stored the preview key, released or not. What is only ever for checking (the
+ * hidden page /voice-check) asks this and not `voiceEnabled()`, so the release does not open it to everybody.
+ */
+export function voicePreviewKey(): boolean {
+  try {
+    return localStorage.getItem(PREVIEW_KEY) === '1'
+  } catch {
+    return false
+  }
+}

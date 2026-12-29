@@ -1,20 +1,33 @@
-import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AppLayout } from '../../app/AppLayout'
 import { isBusyRoute } from '../../app/appUpdate'
+import { updateSettings } from '../../app/settings'
 import type { VoiceRange } from '../../training/types'
+import { StartHere } from './StartHere'
 import {
   BACK_TO_GUITAR,
+  SET_UP_NOTICE_MS,
   VOICE_SETUP_COPY,
   VOICE_SETUP_PATH,
   canContinue,
   canSkipSetup,
+  clearSetUpNotice,
   forTheSinger,
   initialWizardState,
+  leaveSetUpNotice,
   offersBackToGuitar,
   offersSkipSetup,
   setUpDoor,
+  setUpNotice,
+  shellPath,
+  showsSwitchAbove,
   skipSetup,
   stepOrder,
   summarise,
+  takeSetUpNotice,
   toSetup,
   toVoiceSetup,
   voiceSettings,
@@ -299,6 +312,18 @@ describe('who the shell sends to the singing set-up', () => {
     // Another page whose address merely starts the same way is not it.
     expect(setUpDoor(here('/ranges', 'guitar'), {})).toBe('open')
   })
+  it('reads an address the way the router does: capital letters and a slash at the end still open "My voice"', () => {
+    // The router shows the range page for each of these, so each has to be behind the door.
+    for (const typed of ['/RANGE', '/Range', '/range/', '/RANGE/']) {
+      expect(forTheSinger(here(typed, 'guitar')), typed).toBe(true)
+      expect(setUpDoor(here(typed, 'guitar'), {}), typed).toBe('set-up')
+      expect(setUpDoor(here(typed, 'guitar'), undefined), typed).toBe('wait')
+      expect(setUpDoor(here(typed, 'guitar'), setUp), typed).toBe('open')
+      // Still no door at all while the singing side is switched off.
+      expect(setUpDoor(here(typed, 'guitar', false), {}), typed).toBe('open')
+    }
+    for (const other of ['/RANGES', '/arRANGE', '/range/finder', '/tuner/range']) expect(forTheSinger(here(other, 'guitar')), other).toBe(false)
+  })
   it('does nothing at all while the singing side is switched off', () => {
     // The page behind /range goes home by itself then; the shell must not open a set-up nobody can see.
     for (const page of SHELL_PAGES) expect(setUpDoor(here(page, 'guitar', false), undefined), page).toBe('open')
@@ -326,6 +351,216 @@ describe('who the shell sends to the singing set-up', () => {
   })
 })
 
+describe('an address as the shell reads it', () => {
+  it('ignores capital letters and slashes at the end, and leaves the first page as it is', () => {
+    expect(shellPath('/')).toBe('/')
+    expect(shellPath('')).toBe('/')
+    expect(shellPath('/songs')).toBe('/songs')
+    expect(shellPath('/Songs/')).toBe('/songs')
+    expect(shellPath('/RANGE//')).toBe('/range')
+    expect(shellPath('/test/Checkpoint')).toBe('/test/checkpoint')
+  })
+
+  it('the switch stands above the pages that list what an instrument has, however their address was typed', () => {
+    for (const page of ['/', '/songs', '/progress', '/lessons']) expect(showsSwitchAbove(page), page).toBe(true)
+    for (const typed of ['/Songs', '/songs/', '/PROGRESS', '/Lessons/']) expect(showsSwitchAbove(typed), typed).toBe(true)
+    for (const page of ['/tuner', '/metronome', '/settings', '/range', '/RANGE', '/tune', '/test/checkpoint', '/songs/3', '/lessons/l01-hold']) expect(showsSwitchAbove(page), page).toBe(false)
+  })
+})
+
+/**
+ * A phone 320 px wide gives each of the six tabs 53 px. "My voice" stood 2 px from "Metronome" there,
+ * and the two read as one word. Measured in a browser on the built app: with the rule below they stand
+ * 6 px apart, and the guitar's bar is as it was. Here only that the rule is on the singer's bar, and
+ * on no other.
+ */
+describe('the phone bar on the narrowest phones', () => {
+  const NARROW = ['max-[359px]:text-[10px]', 'max-[359px]:tracking-tight']
+  const draw = () => renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: ['/metronome'] }, createElement(AppLayout)))
+  /** The tabs of the bar at the bottom of a phone: the label of each and the styles it carries. */
+  const tabs = (html: string) => {
+    const bar = /<nav class="fixed[^"]*"[^>]*>(.*?)<\/nav>/s.exec(html)?.[1] ?? ''
+    return [...bar.matchAll(/<a[^>]*class="([^"]*)"[^>]*>.*?<span[^>]*>([^<]*)<\/span><\/a>/gs)].map((m) => ({ label: m[2], styles: m[1].split(' ') }))
+  }
+
+  afterEach(() => {
+    updateSettings({ instrument: 'guitar' })
+    vi.unstubAllGlobals()
+  })
+
+  it("a singer's six labels are set smaller and closer on a screen narrower than 359 px", () => {
+    vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'gt.voice' ? '1' : null), setItem: () => undefined })
+    updateSettings({ instrument: 'voice' })
+    const bar = tabs(draw())
+    expect(bar.map((t) => t.label)).toEqual(['Today', 'Songs', 'Progress', 'My voice', 'Metronome', 'Settings'])
+    for (const tab of bar) expect(tab.styles, tab.label).toEqual(expect.arrayContaining(NARROW))
+    // From 359 px up nothing changes: the size every tab always had is still the one named first.
+    for (const tab of bar) expect(tab.styles, tab.label).toContain('text-[11px]')
+  })
+
+  it("the guitar's bar carries no such rule, with the singing side on or off", () => {
+    for (const voiceOn of [false, true]) {
+      vi.stubGlobal('localStorage', { getItem: (key: string) => (voiceOn && key === 'gt.voice' ? '1' : null), setItem: () => undefined })
+      const bar = tabs(draw())
+      expect(bar.map((t) => t.label)).toEqual(['Today', 'Songs', 'Progress', 'Tuner', 'Metronome', 'Settings'])
+      for (const tab of bar) {
+        expect(tab.styles.filter((style) => style.startsWith('max-[')), tab.label).toEqual([])
+        expect(tab.styles, tab.label).toContain('text-[11px]')
+      }
+    }
+  })
+
+  it('a setting left on singing by a preview does not change the bar once the singing side is off', () => {
+    updateSettings({ instrument: 'voice' })
+    const bar = tabs(draw())
+    expect(bar.map((t) => t.label)).toContain('Tuner')
+    for (const tab of bar) expect(tab.styles.filter((style) => style.startsWith('max-[')), tab.label).toEqual([])
+  })
+})
+
+/**
+ * A reset of singing made while the singing side is showing takes the singer away, and the shell sends
+ * the learner to the singing set-up within a few milliseconds: the line "Singing training data reset."
+ * was on the screen for one of them. It is handed to the set-up instead, which says it on its first screen.
+ */
+describe('a line left for the first screen of the singing set-up', () => {
+  const NOW = 1_000_000
+  afterEach(() => {
+    clearSetUpNotice()
+    vi.unstubAllGlobals()
+  })
+
+  it('there is none until one is left', () => {
+    expect(setUpNotice(NOW)).toBeNull()
+  })
+
+  it('is there for the set-up that opens right after', () => {
+    leaveSetUpNotice('Singing training data reset.', NOW)
+    expect(setUpNotice(NOW + 17)).toBe('Singing training data reset.')
+  })
+
+  it('is read without being taken, because a screen is drawn more than once before it is up', () => {
+    leaveSetUpNotice('Singing training data reset.', NOW)
+    expect(setUpNotice(NOW)).toBe('Singing training data reset.')
+    expect(setUpNotice(NOW + 1)).toBe('Singing training data reset.')
+  })
+
+  it('is said once: the set-up that showed it clears it, and the next set-up says nothing', () => {
+    leaveSetUpNotice('Singing training data reset.', NOW)
+    clearSetUpNotice()
+    expect(setUpNotice(NOW + 1)).toBeNull()
+  })
+
+  it('is not said by a set-up that opens later for some other reason', () => {
+    leaveSetUpNotice('Guitar and singing training data reset.', NOW)
+    expect(setUpNotice(NOW + SET_UP_NOTICE_MS)).toBe('Guitar and singing training data reset.')
+    expect(setUpNotice(NOW + SET_UP_NOTICE_MS + 1)).toBeNull()
+    // Long enough for the shell to send the learner on (it takes milliseconds), short enough to mean "just now".
+    expect(SET_UP_NOTICE_MS).toBeGreaterThanOrEqual(2000)
+    expect(SET_UP_NOTICE_MS).toBeLessThanOrEqual(30_000)
+  })
+
+  it('the line left last is the one that is said', () => {
+    leaveSetUpNotice('Singing training data reset.', NOW)
+    leaveSetUpNotice('Guitar and singing training data reset.', NOW + 5)
+    expect(setUpNotice(NOW + 6)).toBe('Guitar and singing training data reset.')
+  })
+
+  /**
+   * The set-up does not always open after the line was left. An import goes on working after its data
+   * is in (it brings stored tempos in line), and the shell sends the learner on as soon as the singer is
+   * gone: the set-up can be on the screen before the import has come back to say its line.
+   */
+  describe('taken by the set-up, whichever of the two comes first', () => {
+    /** A first screen that writes down what it was given to say. */
+    const screen = () => {
+      const said: string[] = []
+      return { said, show: (text: string) => void said.push(text) }
+    }
+
+    it('the line that was waiting is shown and taken, so the next set-up says nothing', () => {
+      leaveSetUpNotice('Singing training data reset.')
+      const first = screen()
+      const stop = takeSetUpNotice(first.show)
+      expect(first.said).toEqual(['Singing training data reset.'])
+      expect(setUpNotice()).toBeNull()
+      stop()
+      const second = screen()
+      takeSetUpNotice(second.show)()
+      expect(second.said).toEqual([])
+    })
+
+    it('a line left while the set-up is already up is shown the moment it is left, and taken', () => {
+      const first = screen()
+      const stop = takeSetUpNotice(first.show)
+      expect(first.said).toEqual([])
+      leaveSetUpNotice('Your backup was loaded.')
+      expect(first.said).toEqual(['Your backup was loaded.'])
+      expect(setUpNotice()).toBeNull()
+      stop()
+    })
+
+    it('a set-up that has closed is told nothing more, and the line waits for the next one', () => {
+      const closed = screen()
+      takeSetUpNotice(closed.show)()
+      leaveSetUpNotice('Your backup was loaded.')
+      expect(closed.said).toEqual([])
+      expect(setUpNotice()).toBe('Your backup was loaded.')
+    })
+
+    it('a line that waited too long is not shown, however the set-up comes by it', () => {
+      leaveSetUpNotice('Singing training data reset.', Date.now() - SET_UP_NOTICE_MS - 1)
+      const late = screen()
+      takeSetUpNotice(late.show)()
+      expect(late.said).toEqual([])
+    })
+
+    it('a screen drawn twice before it is up (as a development build does) still says the line once', () => {
+      leaveSetUpNotice('Singing training data reset.')
+      const first = screen()
+      // Up, down and up again: the second time there is nothing left to take.
+      takeSetUpNotice(first.show)()
+      const stop = takeSetUpNotice(first.show)
+      expect(first.said).toEqual(['Singing training data reset.'])
+      stop()
+    })
+  })
+
+  describe('on the screen', () => {
+    /** The preview key that shows the singing side on a device before it is released. */
+    const previewSinging = () => vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'gt.voice' ? '1' : null), setItem: () => undefined })
+    const draw = (address: string) => renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: [address] }, createElement(StartHere)))
+    const LINE = 'Guitar and singing training data reset.'
+
+    it('the first screen of the singing set-up says it as a status line, above its question', () => {
+      previewSinging()
+      leaveSetUpNotice(LINE)
+      const html = draw(VOICE_SETUP_PATH)
+      expect(html).toContain('data-instrument="voice"')
+      const line = /<p[^>]*role="status"[^>]*data-testid="start-notice"[^>]*>([^<]*)<\/p>/.exec(html)
+      expect(line?.[1]).toBe(LINE)
+      expect(html.indexOf('data-testid="start-notice"')).toBeLessThan(html.indexOf(VOICE_SETUP_COPY.welcome.question))
+    })
+
+    it('without a line the first screen is as it was: no status line, empty or otherwise', () => {
+      previewSinging()
+      const html = draw(VOICE_SETUP_PATH)
+      expect(html).toContain(VOICE_SETUP_COPY.welcome.question)
+      expect(html).not.toContain('start-notice')
+      expect(html).not.toContain('role="status"')
+    })
+
+    it('the guitar set-up never says it, and leaves it for the singing set-up', () => {
+      previewSinging()
+      leaveSetUpNotice(LINE)
+      const html = draw('/start')
+      expect(html).toContain('data-instrument="guitar"')
+      expect(html).not.toContain(LINE)
+      expect(setUpNotice()).toBe(LINE)
+    })
+  })
+})
+
 describe('the singing screens and app updates', () => {
   it('an update never reloads the singing set-up, a song being sung, the range page or the hidden check', () => {
     for (const hash of ['#/start?instrument=voice', '#/sing/12', '#/sing/12?level=3', '#/range', '#/range?again=1', '#/range/', '#/voice-check']) {
@@ -334,6 +569,10 @@ describe('the singing screens and app updates', () => {
   })
   it('still leaves the quiet pages free, also those that merely start the same way', () => {
     for (const hash of ['#/', '#/songs', '#/progress', '#/settings', '#/ranges', '#/singing', '#/voice-checks']) expect(isBusyRoute(hash), hash).toBe(false)
+  })
+  it('knows the singing screens however their address was typed: the router opens them for capital letters too', () => {
+    for (const hash of ['#/SING/12', '#/Sing/12?level=3', '#/RANGE', '#/Range/', '#/RANGE?again=1', '#/Voice-Check', '#/VOICE-CHECK/']) expect(isBusyRoute(hash), hash).toBe(true)
+    for (const hash of ['#/RANGES', '#/SINGING', '#/Voice-Checks']) expect(isBusyRoute(hash), hash).toBe(false)
   })
 })
 

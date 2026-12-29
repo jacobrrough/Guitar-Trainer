@@ -12,7 +12,7 @@ import { renderChartBacking, renderDrums, synthAudioName } from '../audio/synth'
 import { addSong } from '../db/db'
 import { createDemoSong, DEMO_AUDIO_BASE } from '../features/library/demoSong'
 import { defaultProfile } from '../training/store'
-import { refreshRenderedAudio } from './refresh'
+import { installBackupSongs, refreshRenderedAudio } from './refresh'
 import { VOCAL_SONGS } from './vocal'
 import { installVocalSongs, vocalSongRecord } from './vocal/install'
 
@@ -530,5 +530,66 @@ describe('the songs to sing beside the guitar songs', () => {
       expect(await refreshRenderedAudio()).toBe(1)
       expect((await db.songs.get(rec.id))?.audioName).toBe(synthAudioName('ode-to-joy', null))
     }, 30_000)
+  })
+})
+
+/**
+ * A backup holds no songs, and the progress in it names songs. Before it is put in, the bundled songs
+ * it names are written on this device, so each row of the backup finds its song here.
+ */
+describe('the bundled songs a backup names, written before the import', () => {
+  const builtinIds = async () => (await db.songs.toArray()).map((r) => r.builtinId)
+  const SUNG = [
+    { builtinId: 'sing-mary-lamb', instrument: 'voice' as const },
+    { builtinId: 'sing-hot-cross-buns', instrument: 'voice' as const },
+  ]
+
+  beforeEach(async () => {
+    await db.songs.clear()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('writes the songs to sing that are named, and no other', async () => {
+    await installBackupSongs(SUNG)
+    expect(await builtinIds()).toEqual(['sing-mary-lamb', 'sing-hot-cross-buns'])
+    for (const row of await db.songs.toArray()) expect(row).toMatchObject({ instrument: 'voice', source: 'builtin', playCount: 0 })
+  })
+
+  it('writes them whatever the switch says: the import that follows puts the singing rows in whatever it says, too', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null })
+    await installBackupSongs(SUNG)
+    expect(await db.songs.count()).toBe(2)
+  })
+
+  it('a named guitar song that is missing brings the starter songs, in the order the guitar set-up writes them, before any song to sing', async () => {
+    await installBackupSongs([...SUNG, { builtinId: 'ode-to-joy' }])
+    expect(await builtinIds()).toEqual([...BUILT_IN_SONGS.map((song) => song.id), 'sing-mary-lamb', 'sing-hot-cross-buns'])
+  }, 60_000)
+
+  it('leaves a device that has every named song exactly as it is', async () => {
+    const ode = await builtInSongRecord('ode-to-joy')
+    const mary = await vocalSongRecord('sing-mary-lamb')
+    await db.songs.update(mary.id, { playCount: 3 })
+    const before = await db.songs.toArray()
+    await installBackupSongs([{ builtinId: 'ode-to-joy' }, SUNG[0]])
+    expect(await db.songs.toArray()).toEqual(before)
+    expect((await db.songs.get(ode.id))?.id).toBe(ode.id)
+  }, 30_000)
+
+  it('names nothing, writes nothing', async () => {
+    await installBackupSongs([])
+    expect(await db.songs.count()).toBe(0)
+  })
+
+  it('passes over a song this copy of the app does not have, whoever it was for', async () => {
+    await installBackupSongs([{ builtinId: 'a-song-from-a-later-version' }, { builtinId: 'sing-from-a-later-version', instrument: 'voice' }])
+    expect(await db.songs.count()).toBe(0)
+  })
+
+  it('knows a song by its id, not by whose the file says it is', async () => {
+    await installBackupSongs([{ builtinId: 'sing-mary-lamb' }])
+    expect((await db.songs.toArray()).map((r) => [r.builtinId, r.instrument])).toEqual([['sing-mary-lamb', 'voice']])
   })
 })

@@ -87,6 +87,12 @@ export interface VoiceChart {
   glide?: boolean
   /** Index of the one line this arrangement holds ("Practise one line"); such a run is practice, not a song result. */
   onlyLine?: number
+  /**
+   * The point of the exercise is memory or independence (a tune sung back with its notes hidden, a
+   * scale sung over the click alone). The app must never sing the singer's notes with them, so no
+   * guide track is made for such a chart, with headphones or without.
+   */
+  unaided?: boolean
 }
 
 export interface TempoEvent {

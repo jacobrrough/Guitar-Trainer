@@ -55,6 +55,12 @@ export interface VoiceChartExtras {
   tonic?: number
   hideAnswers?: boolean
   glide?: boolean
+  /**
+   * The singer sings these notes without the app: no guide voice doubles them (`VoiceChart.unaided`).
+   * A chart that hides its answers is always marked so, asked or not: a guide that sang the hidden
+   * notes would give them away.
+   */
+  unaided?: boolean
 }
 
 interface Written {
@@ -184,6 +190,7 @@ export class VoiceBuilder {
         lineStarts,
         ...(extras.hideAnswers ? { hideAnswers: true } : {}),
         ...(extras.glide ? { glide: true } : {}),
+        ...(extras.unaided || extras.hideAnswers ? { unaided: true } : {}),
       },
     }
   }

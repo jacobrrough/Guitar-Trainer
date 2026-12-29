@@ -1,9 +1,9 @@
 import type { VoiceChart } from '../../chart/types'
-import { REP_DOWN_ACCURACY } from '../../training/constants'
+import { REP_DOWN_ACCURACY, REP_UP_ACCURACY } from '../../training/constants'
 import { maxStepFor } from '../../training/planner'
 import type { GeneratedExercise, SkillDef, VoiceRange } from '../../training/types'
 import type { ScoreSummary } from '../play/scoring'
-import { voiceResultCopy } from '../play/voice/voiceCopy'
+import { VOICE_CLOSER, VOICE_CLOSER_BY_EAR, everyNoteCounted, voiceResultCopy } from '../play/voice/voiceCopy'
 
 /**
  * Whether an exercise is played to a beat. Ear training is not: the player answers in their own time,
@@ -79,10 +79,31 @@ export function stepThatFits(skill: SkillDef, step: number, range?: Pick<VoiceRa
  * keeps the advice and does not ask for one. "…and try again" under a block that is done would send
  * the singer looking for a button that is not there.
  * Before any run there is no summary, and nothing to say.
+ *
+ * `accuracy` is what the Coach made of a round of an exercise (a note in the middle of its band counts
+ * in full, one inside the band for four fifths). Given it, the card can tell a clean round from one in
+ * which every note counted and none was clean: "You were on the note for 4 of 4 notes." on both, and
+ * then "Next round a step easier" after two of the second kind, was a riddle. When the run has no tip
+ * of its own, every note counted and the round is under the mark at which the Coach moves up, the tip
+ * is what is left to do (`VOICE_CLOSER`). The mark is asked exactly as the Coach asks it in
+ * `nextRepStep` and `nextRepTempo`, so the card and the next round cannot disagree. A song card leaves
+ * `accuracy` out: it asks whether the level is done well and adds the line itself (`closerLine`).
+ *
+ * The trap: that line speaks of the dot and the bars. On a tune echoed by ear (`voice.hideAnswers`) a
+ * bar is drawn only after its note was judged, so the card says the same thing without them
+ * (`VOICE_CLOSER_BY_EAR`).
  */
-export function sungCardCopy(summary: ScoreSummary | null, voice: Pick<VoiceChart, 'glide'> | undefined, blockOver: boolean): { line: string; tip: string | null } {
+export function sungCardCopy(
+  summary: ScoreSummary | null,
+  voice: Pick<VoiceChart, 'glide' | 'hideAnswers'> | undefined,
+  blockOver: boolean,
+  accuracy?: number,
+): { line: string; tip: string | null } {
   if (!summary) return { line: '', tip: null }
-  return voiceResultCopy(summary, voice, { anotherGo: !blockOver })
+  const said = voiceResultCopy(summary, voice, { anotherGo: !blockOver })
+  if (said.tip !== null || accuracy === undefined) return said
+  if (!everyNoteCounted(summary) || accuracy >= REP_UP_ACCURACY) return said
+  return { ...said, tip: voice?.hideAnswers ? VOICE_CLOSER_BY_EAR : VOICE_CLOSER }
 }
 
 /** What a song block of a singing plan shows: a wait, a notice, or the player. */
@@ -128,7 +149,8 @@ export const FRETTING_TIP = 'Buzzing or muted notes? Press each string firmly ju
 /**
  * One tip under the result of a block. A guitarist reads the fretting tip after a block that went
  * badly, else the first tip of the skill. A singer never reads about frets: what the run itself showed
- * (under the note, not heard) comes first, and when it showed nothing, the skill's own tip.
+ * (under the note, not heard, or what is left when every note counted and the round was not clean:
+ * `sungCardCopy`) comes first, and when it showed nothing, the skill's own tip.
  */
 export function blockTip(o: { accuracy: number; skillTips: string[]; sung?: { runTip: string | null } }): string {
   const own = o.skillTips[0] ?? ''

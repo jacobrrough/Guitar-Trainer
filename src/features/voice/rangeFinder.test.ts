@@ -31,6 +31,7 @@ import {
   finderView,
   highestHeld,
   humOf,
+  knownLine,
   ladderLabel,
   ladderSpot,
   ladderView,
@@ -699,7 +700,24 @@ describe('the words', () => {
     expect(RANGE_COPY.result.title).toBe('Your easy notes')
     expect(RANGE_COPY.lower).toBe('A bit lower')
     expect(RANGE_COPY.higher).toBe('A bit higher')
-    expect(RANGE_COPY.findAgain).toBe('Find my range again')
+    expect(RANGE_COPY.findAgain).toBe('Find my easy notes again')
+  })
+
+  it('calls them "easy notes" on every line: a singer is never given the word "range"', () => {
+    // Every other screen says "easy notes". One button that says "range" would name the same thing twice.
+    for (const line of words) expect(line, line).not.toMatch(/\brange\b/i)
+    expect(RANGE_COPY.findAgain).toMatch(/easy notes/)
+  })
+
+  it('has the words for easy notes that are already there when a lesson gets to them', () => {
+    // Lesson 1 comes minutes after the set-up found the notes: they are shown to keep, not looked for again.
+    expect(RANGE_COPY.result.keepThese).toBe('Keep these')
+    expect(RANGE_COPY.result.again).toBe('Find them again')
+    expect(knownLine({ source: 'measured' })).toBe(RANGE_COPY.result.measured)
+    expect(knownLine({ source: 'manual' })).toBe(RANGE_COPY.result.measured)
+    // Notes that were picked, not found, are called starting notes here too.
+    expect(knownLine({ source: 'default' })).toBe(RANGE_COPY.result.chosen)
+    expect(knownLine({ source: 'default' })).toMatch(/starting notes/)
   })
 
   it('asks for the slides the way the hum was made, so that their levels can be compared', () => {

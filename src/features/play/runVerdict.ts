@@ -53,7 +53,9 @@ export const NOT_COUNTED: Record<Exclude<RunVerdict, 'counted'>, { title: string
  * That card also says what has been done about it. When a sung run hears the app's own sound the
  * player turns "I use headphones" off and, once the run is over, its guide switch with it, so by the
  * time the card is read "Try again" starts without the guide and can count. A singer who does wear
- * headphones is told how to get the guide back.
+ * headphones is told how to get the guide back, and what to wait for: the app's own turn (the starting
+ * note, its call), which is all the check listens to. Never "wait for the guide to finish": the guide
+ * sings the singer's notes with them, so that would mean not singing at all.
  */
 export const NOT_COUNTED_VOICE: Record<Exclude<RunVerdict, 'counted'>, { title: string; body: string }> = {
   unscored: {
@@ -66,7 +68,7 @@ export const NOT_COUNTED_VOICE: Record<Exclude<RunVerdict, 'counted'>, { title: 
   },
   bleed: {
     title: 'This run did not count',
-    body: 'The phone was hearing its own sound, so we turned the guide off. You can try again like this. With headphones on, tap the speaker icon to turn the guide back on, and wait for it to finish before you sing. This run was not saved.',
+    body: 'The phone was hearing its own sound, so we turned the guide off. You can try again like this. With headphones on, tap the speaker icon to turn the guide back on, and let the app finish its own turn before you come in. This run was not saved.',
   },
 }
 

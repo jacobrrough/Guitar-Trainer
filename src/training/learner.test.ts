@@ -16,6 +16,7 @@ import { attemptPerformance } from './performance'
 import { AT_TARGET_MIN_GAIN, BELOW_TARGET_RATING, RATING_HEADROOM, START_TEMPO_RATING, STEP_DOWN_LOW_RUNS, STEP_UP_CLEAN_RUNS, UNLOCK_RATING } from './constants'
 import { itemDifficulty } from './difficulty'
 import type { Attempt, LearnerModel, SkillDef, SkillState } from './types'
+import { VOICE_SKILLS } from './voiceSkills'
 
 const DAY = 86400000
 const NOW = 1_700_000_000_000
@@ -638,3 +639,190 @@ describe('singing: a skill with steps is rated on its ladder, at one tempo', () 
     expect(after(on(0, 30), [round(0, 0.9)]).tempoCeiling).toBe(60)
   })
 })
+
+describe('singing: a round on a step moves the rating inside that step\'s own part of the scale and nowhere else', () => {
+  // The stand-in for "Match a note" again: its steps lead to 50, 62, 70 and the top.
+  const steps = [0, 12, 20, 28].map((bonus, i) => ({ label: `step ${i + 1}`, params: {}, bonus }))
+  const match: SkillDef = { ...skill, id: 'voice.pitch.match', tier: 0, refTempo: 60, startTempo: 60, targetTempo: 60, minTempo: 60, steps }
+  const round = (step: number, accuracy: number, over: Partial<Attempt> = {}): Attempt =>
+    attempt({
+      playedTempo: 60,
+      targetTempo: 60,
+      accuracy,
+      performance: accuracy,
+      difficulty: itemDifficulty(match, { tempo: 60, bonus: steps[step].bonus }),
+      params: { tempo: 60, bars: 8, step },
+      ...over,
+    })
+  const on = (step: number, rating: number): SkillState => ({ ...confident, skillId: match.id, rating, step })
+  /** The rating after `count` such rounds, with the step practice starts from held where it is: only the rating is looked at. */
+  const ratingAfter = (start: SkillState, run: Attempt, count = 60): number => {
+    let s = start
+    for (let i = 0; i < count; i++) s = { ...applyAttempt(s, { ...run, at: NOW + i * 1000 }, match), step: start.step }
+    return s.rating
+  }
+
+  it('a rough round never takes the rating below what the step under it leads to: 50, 62 and 70', () => {
+    // Before this rule sixty rounds at 40 % on the hardest step took 80 down to 26, and with it everything built on the skill.
+    expect(ratingAfter(on(1, 60), round(1, 0.4))).toBe(50)
+    expect(ratingAfter(on(2, 69), round(2, 0.4))).toBe(62)
+    expect(ratingAfter(on(3, 80), round(3, 0.4))).toBe(70)
+    // The first step has nothing under it.
+    expect(ratingAfter(on(0, 45), round(0, 0.4))).toBeLessThan(20)
+    // A check weighs twice as much and stops at the same place.
+    expect(ratingAfter(on(3, 80), round(3, 0, { kind: 'test' }), 5)).toBe(70)
+  })
+
+  it('inside its own part a rough round costs what it always did', () => {
+    const state = on(2, 69)
+    const run = round(2, 0.6)
+    const cost = ratingDelta({ ...state, tempoCeiling: 1 }, { ...run, playedTempo: 2 }, { start: 0, target: 3 })
+    expect(cost).toBeLessThan(-1)
+    expect(69 + cost).toBeGreaterThan(62)
+    expect(applyAttempt(state, run, match).rating).toBeCloseTo(69 + cost, 9)
+  })
+
+  it('a rating that is under the floor of the step already stays where it is: the step above was reached, the points are still on their way', () => {
+    // Promoted to the third step with a rating of 45 (two clean rounds on the second step are enough for the step).
+    expect(ratingAfter(on(2, 45), round(2, 0.4))).toBe(45)
+    // And a clean round there still adds to it.
+    expect(applyAttempt(on(2, 45), round(2, 0.9), match).rating).toBeGreaterThan(45)
+  })
+
+  it('a round on a step the rating has outgrown takes nothing away: the warm-up is one step easier on purpose', () => {
+    // The singer who skipped the course: 65 on the second step, warmed up on the first, where 50 is the most a round can show.
+    expect(ratingAfter(on(1, 65), round(0, 0.75, { kind: 'warmup' }))).toBe(65)
+    expect(ratingAfter(on(1, 65), round(0, 0.4, { kind: 'warmup' }))).toBe(65)
+    // Nor on the second step itself, which leads to 62: what the set-up gave is not taken back there.
+    expect(ratingAfter(on(1, 65), round(1, 0.4))).toBe(65)
+    // On the step that owns that part of the scale it does come down, to its floor.
+    expect(ratingAfter(on(2, 65), round(2, 0.4))).toBe(62)
+  })
+
+  it('a round under the step reached never goes below the floor of the step reached', () => {
+    // At 62 exactly, the floor of the third step: the warm-up on the second step, however rough, leaves it there.
+    expect(ratingAfter(on(2, 62), round(1, 0.4, { kind: 'warmup' }))).toBe(62)
+    // The step back after a rough round, in the middle of a block, as well.
+    expect(ratingAfter(on(3, 70), round(2, 0.4))).toBe(70)
+    // Once the step itself has come down (three rounds in a row under 60 %), so has the floor.
+    expect(ratingAfter(on(1, 62), round(1, 0.4))).toBe(50)
+  })
+
+  it('a voice whose range ends the ladder early has its floors on the steps it can reach', () => {
+    const reach = { params: { tempo: 60, bars: 8, step: 1, maxStep: 1 } }
+    // Step 1 is the top for this singer: it leads to 100, and a rough round there stops at what the first step leads to.
+    expect(ratingAfter(on(1, 90), round(1, 0.4, reach))).toBe(50)
+    // A stored step past the limit is read as the limit.
+    expect(ratingAfter(on(3, 90), round(1, 0.4, reach))).toBe(50)
+  })
+
+  it('a clean round is never touched by any of this, and a gain stops where it always stopped', () => {
+    expect(applyAttempt(on(1, 55), round(1, 0.9), match).rating).toBeGreaterThan(55)
+    expect(ratingAfter(on(1, 55), round(1, 0.9))).toBeCloseTo(62, 6)
+    expect(ratingAfter(on(1, 65), round(1, 0.9))).toBe(65)
+  })
+
+  it('a round of two notes moves the rating half as far as a round of four, up and down; from four notes on a round counts in full', () => {
+    const notes = (total: number) => ({ total, perfects: 0, goods: 0, misses: total })
+    const down = (total: number) => applyAttempt(on(1, 60), round(1, 0.5, notes(total)), match).rating - 60
+    expect(down(4)).toBeLessThan(-1)
+    expect(down(2)).toBeCloseTo(down(4) / 2, 9)
+    expect(down(1)).toBeCloseTo(down(4) / 4, 9)
+    expect(down(8)).toBeCloseTo(down(4), 9)
+    const up = (total: number) => applyAttempt(on(1, 52), round(1, 0.9, { total, perfects: total }), match).rating - 52
+    expect(up(4)).toBeGreaterThan(0.5)
+    expect(up(2)).toBeCloseTo(up(4) / 2, 9)
+    expect(up(16)).toBeCloseTo(up(4), 9)
+    // A run that says nothing of its notes counts in full, as before.
+    expect(applyAttempt(on(1, 60), round(1, 0.5, { total: 0 }), match).rating - 60).toBeCloseTo(down(4), 9)
+    // Only a ladder is rated this way: a guitar round of two notes counts as it always did.
+    const guitar = (total: number) => applyAttempt(confident, attempt({ accuracy: 0.5, performance: 0.5, total }), skill).rating
+    expect(guitar(2)).toBe(guitar(10))
+  })
+})
+
+describe('singing: the floors under the steps of the real ladders', () => {
+  const ladders = VOICE_SKILLS.filter((s) => (s.steps?.length ?? 0) > 0)
+  /** What rounds on a step lead to, worked out here from the rule as it is written, not read from the code under test. */
+  const leadsTo = (s: SkillDef, step: number, top: number): number => {
+    if (step < 0) return 0
+    if (step >= top) return 100
+    return Math.min(itemDifficulty(s, { tempo: s.refTempo, bonus: s.steps![step].bonus }) + RATING_HEADROOM, tempoProgressRating(step, { start: 0, target: top }))
+  }
+  /** A seeded stream of numbers from 0 to 1 (mulberry32): the same rounds on every run of the tests. */
+  function stream(seed: number): () => number {
+    let a = seed >>> 0
+    return () => {
+      a = (a + 0x6d2b79f5) | 0
+      let t = Math.imul(a ^ (a >>> 15), 1 | a)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+
+  it('there are ladders to hold, and on each the floors rise step by step, whatever the highest step a range leaves', () => {
+    expect(ladders.map((s) => s.id)).toContain('voice.pitch.match')
+    expect(ladders.length).toBeGreaterThanOrEqual(7)
+    for (const s of ladders) {
+      for (let top = s.steps!.length - 1; top >= 0; top--) {
+        for (let step = 0; step <= top; step++) expect(leadsTo(s, step, top), `${s.id} step ${step} of ${top}`).toBeGreaterThanOrEqual(leadsTo(s, step - 1, top))
+      }
+    }
+    // The skill everything is built on: its second step gets past the line that opens the next skills, its first does not.
+    const match = ladders.find((s) => s.id === 'voice.pitch.match')!
+    expect([0, 1, 2, 3].map((step) => leadsTo(match, step, 3))).toEqual([50, 62, 70, 100])
+    expect(leadsTo(match, 0, 3)).toBeLessThan(UNLOCK_RATING)
+    expect(leadsTo(match, 1, 3)).toBeGreaterThan(UNLOCK_RATING)
+  })
+
+  it('no round of any kind goes through a floor: twenty thousand rounds on every ladder, every step and every reach', () => {
+    const rnd = stream(2026)
+    const pick = <T>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)]
+    let losses = 0
+    let held = 0
+    for (let n = 0; n < 20000; n++) {
+      const s = pick(ladders)
+      const last = s.steps!.length - 1
+      const top = Math.floor(rnd() * (last + 1))
+      const reached = Math.floor(rnd() * (last + 1))
+      // A block goes at most one step above the step it started on; a stored run may name any step.
+      const sung = Math.min(top, Math.floor(rnd() * (last + 1)))
+      const rating = Math.round(rnd() * 1000) / 10
+      const accuracy = pick([0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.75, 0.8, 0.84, 0.85, 0.9, 1])
+      const total = pick([1, 2, 3, 4, 6, 12])
+      const state: SkillState = { ...confident, skillId: s.id, rating, step: reached, confidence: pick([0, 2, 10]) }
+      const run = attempt({
+        kind: pick(['practice', 'warmup', 'review', 'test'] as const),
+        playedTempo: s.startTempo,
+        targetTempo: s.startTempo,
+        accuracy,
+        performance: accuracy,
+        reliable: rnd() < 0.9,
+        total,
+        perfects: Math.round(accuracy * total),
+        misses: total - Math.round(accuracy * total),
+        difficulty: itemDifficulty(s, { tempo: s.refTempo, bonus: s.steps![sung].bonus }),
+        params: { tempo: s.startTempo, bars: 8, step: sung, ...(top < last ? { maxStep: top } : {}) },
+      })
+      const after = applyAttempt(state, run, s).rating
+      const where = `${s.id}: ${rating} on step ${sung}, reached ${reached}, top ${top}, ${accuracy} of ${total} notes, ${run.kind}`
+      expect(after, where).toBeGreaterThanOrEqual(0)
+      expect(after, where).toBeLessThanOrEqual(100)
+      if (after >= rating) continue
+      losses++
+      const standing = Math.min(reached, top)
+      // A loss comes only from a round on the step the singer stands on or above it...
+      expect(sung, where).toBeGreaterThanOrEqual(standing)
+      // ...only while the rating is inside what that step leads to...
+      expect(rating, where).toBeLessThanOrEqual(leadsTo(s, sung, top))
+      // ...and it stops at what the step under it leads to.
+      const floor = leadsTo(s, Math.max(sung, standing) - 1, top)
+      expect(after, where).toBeGreaterThanOrEqual(floor - 1e-9)
+      if (Math.abs(after - floor) < 1e-9) held++
+    }
+    // The rule is exercised, not skipped: many rounds lost points, and many of those were stopped by a floor.
+    expect(losses).toBeGreaterThan(500)
+    expect(held).toBeGreaterThan(50)
+  })
+})
+

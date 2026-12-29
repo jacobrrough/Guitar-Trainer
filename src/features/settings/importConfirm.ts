@@ -80,6 +80,33 @@ export function resetSide(scope?: ResetScope): InstrumentId | undefined {
 }
 
 /**
+ * Whether a reset ends on the singing set-up instead of on the screen that made it. With the singing
+ * side showing, a reset that takes the singer away (singing, or both) is followed at once by the shell
+ * sending the learner to the singing set-up (`setUpDoor`): the screen and its "done" line are gone
+ * within milliseconds, so the line has to be said there (`leaveSetUpNotice`). A reset of the guitar
+ * leaves the singer, and with the guitar showing nobody is sent anywhere.
+ */
+export function resetMayEndInSetUp(scope: ResetScope | undefined, showing: InstrumentId): boolean {
+  return showing === 'voice' && scope !== 'guitar'
+}
+
+/**
+ * The same for an import, by what the file holds (`backupContents`): a newer backup replaces the
+ * singing of the device, and may leave no singer who is set up. A guitar backup leaves the singer. A
+ * file that could not be looked at is refused by the import, and nothing changes.
+ */
+export function importMayEndInSetUp(backup: BackupContents | null | undefined, showing: InstrumentId): boolean {
+  return showing === 'voice' && backup?.version === 2
+}
+
+/**
+ * What an import says on the first screen of the singing set-up, when that is where the learner lands.
+ * Plain on purpose: a count of attempts and skill ratings means nothing to someone about to be asked
+ * whether they have sung before.
+ */
+export const IMPORT_DONE_FOR_SET_UP = 'Your backup was loaded.'
+
+/**
  * What a backup file holds, as far as the question before an import has to say.
  * - Version 1 was written before singing existed. It is a guitar backup: importing it replaces the
  *   guitar data and leaves every singing row alone, whatever else the file carries.

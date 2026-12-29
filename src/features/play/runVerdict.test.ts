@@ -58,6 +58,11 @@ describe('what a run that does not count is told', () => {
     expect(NOT_COUNTED_VOICE.bleed.body).toMatch(/turned the guide off/)
     expect(NOT_COUNTED_VOICE.bleed.body).toMatch(/speaker icon/)
     expect(NOT_COUNTED_VOICE.bleed.body).toMatch(/back on/)
+    // What the singer waits for is the app's own turn (the starting note, its call): that is all the
+    // check listens to. "The guide" sings the singer's notes with them, so waiting for it to finish
+    // would mean not singing at all.
+    expect(NOT_COUNTED_VOICE.bleed.body).toMatch(/let the app finish its own turn before you come in/)
+    expect(NOT_COUNTED_VOICE.bleed.body).not.toMatch(/wait for it to finish/)
     // Practice, sung: and headphones that were changed on the way are one of the reasons.
     expect(NOT_COUNTED_VOICE.partial.body).toMatch(/sung/)
     expect(NOT_COUNTED_VOICE.partial.body).toMatch(/headphones/)

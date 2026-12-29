@@ -1,10 +1,10 @@
-import { db } from '../db/db'
+import { db, type SongRecord } from '../db/db'
 import { initialiseCourse } from '../lessons/store'
 import type { LessonProgress } from '../lessons/types'
 import { DRILL_REV } from './constants'
 import { courseFor, instrumentOf, instrumentOfBlockId, instrumentOfLessonId, instrumentOfSkillId, profileIdFor } from './instruments'
 import { migrateStoredTempos } from './migrate'
-import type { Attempt, InstrumentId, LearnerModel, Milestone, Profile, SessionRecord, SkillState, SongItemState, TestRecord } from './types'
+import type { Attempt, Block, InstrumentId, LearnerModel, Milestone, Profile, SessionRecord, SkillState, SongItemState, TestRecord, TestTask } from './types'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 // Lesson progress belongs here too: the profile says whether the course is running, and the two must be reset, saved and restored together.
@@ -351,9 +351,22 @@ export function listTests(limit = 20, instrument: InstrumentId = 'guitar'): Prom
     .toArray()
 }
 
+/**
+ * A singer who ended yesterday with "My voice is tired" before singing anything rested for a day, and
+ * was told nothing is lost by it: the streak carries on from the day before. One day of rest between
+ * two days of singing, no more. The rest day itself is not a practice day: it adds nothing to the
+ * streak, and nothing else counts it (the days since the last check, the last day sung).
+ * Only the singing profile carries the mark, so a guitar streak goes by the days played, as ever.
+ */
+function restedYesterday(profile: Profile, yesterday: string): boolean {
+  return profile.voice?.tiredOn === yesterday && profile.lastSessionDate === previousDay(yesterday)
+}
+
 export function updateStreak(profile: Profile, date: string): Profile {
   if (profile.lastSessionDate === date) return profile
-  const streak = profile.lastSessionDate === previousDay(date) ? profile.streak + 1 : 1
+  const yesterday = previousDay(date)
+  const carriesOn = profile.lastSessionDate === yesterday || restedYesterday(profile, yesterday)
+  const streak = carriesOn ? profile.streak + 1 : 1
   return { ...profile, streak, longestStreak: Math.max(profile.longestStreak, streak), lastSessionDate: date }
 }
 
@@ -370,12 +383,53 @@ export async function markSessionDay(date: string, instrument: InstrumentId = 'g
 }
 
 /**
+ * A row of the song table as a backup names it. A backup holds no songs, and song progress names a song
+ * by the number of its row, which only the device that gave the number can read. So the backup lists
+ * what each number was, and the import finds the same song among the rows of the device it lands on
+ * (`songsOnThisDevice`).
+ */
+export interface SongRef {
+  /** The row number on the device that wrote the backup. */
+  id: number
+  /** A bundled song: the id it has in every copy of the app. Absent for a song the learner brought. */
+  builtinId?: string
+  /** Absent = guitar. */
+  instrument?: InstrumentId
+  /**
+   * When the row was made. A song of the learner's own has no id that travels; this tells it from
+   * another song that holds the same number on another device.
+   */
+  createdAt?: number
+}
+
+function refOf(song: Pick<SongRecord, 'id' | 'builtinId' | 'instrument' | 'createdAt'>): SongRef {
+  return {
+    id: song.id,
+    ...(song.builtinId !== undefined ? { builtinId: song.builtinId } : {}),
+    ...(song.instrument !== undefined ? { instrument: song.instrument } : {}),
+    ...(song.createdAt !== undefined ? { createdAt: song.createdAt } : {}),
+  }
+}
+
+/** Every song row of this device, in the order of their numbers. One row at a time: a guitar song carries its sound. */
+async function songRefs(): Promise<SongRef[]> {
+  const refs: SongRef[] = []
+  await db.songs.each((song) => void refs.push(refOf(song)))
+  return refs
+}
+
+/**
  * Version 2 holds both instruments. It is the version 1 object as it always was, guitar profile included,
  * with `profiles` beside it: every profile row, the singing one among them.
+ *
+ * `songIndex` says which song each song number in the rows meant (`SongRef`). The version stays 2: a copy
+ * of the app from before the index reads the file as it always did, and a file without it is read as ever.
+ * Should the song table not be readable, the backup is written without the list: a learner who cannot
+ * open a song must still be able to save everything else, as they could before backups listed songs.
  */
 export async function exportTrainingData(): Promise<string> {
   const profile = await loadProfile()
-  const [profiles, skillStates, songItems, attempts, sessions, tests, milestones, lessons] = await Promise.all([
+  const [profiles, skillStates, songItems, attempts, sessions, tests, milestones, lessons, songIndex] = await Promise.all([
     db.profile.toArray(),
     db.skillStates.toArray(),
     db.songItems.toArray(),
@@ -384,8 +438,9 @@ export async function exportTrainingData(): Promise<string> {
     db.tests.toArray(),
     db.milestones.toArray(),
     db.lessons.toArray(),
+    songRefs().catch(() => undefined),
   ])
-  return JSON.stringify({ version: 2, exportedAt: Date.now(), profile, profiles, skillStates, songItems, attempts, sessions, tests, milestones, lessons })
+  return JSON.stringify({ version: 2, exportedAt: Date.now(), profile, profiles, skillStates, songItems, attempts, sessions, tests, milestones, lessons, songIndex })
 }
 
 function asArray<T>(value: unknown, name: string): T[] {
@@ -410,6 +465,15 @@ interface Backup extends BackupRows {
   profile: Profile
   /** The singing profile (row 2), when the backup holds one. */
   voiceProfile?: Profile
+  /** Which song each song number meant where the backup was made; absent in a file written before backups said so. */
+  songIndex?: SongRef[]
+}
+
+/** The list of songs of a backup. Each entry has to carry the number it stands for: without it there is nothing to look up. */
+function asSongIndex(value: unknown): SongRef[] {
+  const index = asArray<SongRef | null>(value, 'songIndex')
+  if (!index.every((ref) => !!ref && typeof ref === 'object' && typeof ref.id === 'number')) throw new Error('Invalid training data: songIndex must name each song by its number')
+  return index as SongRef[]
 }
 
 /**
@@ -448,6 +512,8 @@ function readBackup(json: string): Backup {
     milestones: data.milestones === undefined ? [] : asArray<Milestone>(data.milestones, 'milestones'),
     // So did lesson progress.
     lessons: data.lessons === undefined ? [] : asArray<LessonProgress>(data.lessons, 'lessons'),
+    // And the list of songs. Either version may carry it; without it the song numbers are taken as they are.
+    ...(data.songIndex === undefined ? {} : { songIndex: asSongIndex(data.songIndex) }),
   }
 }
 
@@ -551,19 +617,200 @@ async function mendCourse(profile: Profile, instrument: InstrumentId): Promise<v
   await initialiseCourse(courseFor(instrument).map((l) => l.id), Date.now(), profileIdFor(instrument))
 }
 
+/** Where a song of a backup is on this device: the number of its row here, or nothing when the song is not here. */
+type SongPlace = (id: number) => number | undefined
+
+/**
+ * Reads the song numbers of a backup on this device. `index` is the backup's list of songs, `here` the
+ * song rows of this device.
+ *
+ * - A bundled song is the same song in every copy of the app, so it is found by its bundled id,
+ *   whatever number its row has here.
+ * - A song the learner brought has no id that travels. It is here only on the device that holds it:
+ *   under the same number, made at the same moment. Anywhere else that number is another song, or will
+ *   be once the next song takes it.
+ * - A number the backup does not list had no song left when the backup was made (the song had been
+ *   deleted). On the device that made the backup a number is never given out twice, so what hangs on
+ *   it stays as it is, and a backup put back there changes nothing. On any other device the number is
+ *   another song, or will be as soon as the next song takes it: there it is left out (`madeHere`).
+ */
+function songsOnThisDevice(index: SongRef[], here: SongRef[]): SongPlace {
+  const listed = new Map(index.map((ref) => [ref.id, ref]))
+  const held = new Map(here.map((ref) => [ref.id, ref]))
+  // The first row of a bundled song, which is the one every other part of the app finds by that id.
+  const bundled = new Map<string, number>()
+  for (const ref of here) if (ref.builtinId !== undefined && !bundled.has(ref.builtinId)) bundled.set(ref.builtinId, ref.id)
+  const ownBackup = madeHere(index, held)
+  return (id) => {
+    const ref = listed.get(id)
+    const row = held.get(id)
+    if (!ref) return ownBackup && !row ? id : undefined
+    if (ref.builtinId !== undefined) return bundled.get(ref.builtinId)
+    return row && row.builtinId === undefined && row.createdAt === ref.createdAt ? id : undefined
+  }
+}
+
+/**
+ * Whether a backup was made on this device, as far as the songs can tell: one of the rows it lists is
+ * still here, under the same number and made at the same moment. Two devices do not make a row in the
+ * same millisecond under the same number. A backup that lists no song says nothing either way; it is
+ * taken to be this device's own only where this device has no song either, which is how a device looks
+ * that never had one.
+ */
+function madeHere(index: SongRef[], held: Map<number, SongRef>): boolean {
+  if (index.length === 0) return held.size === 0
+  return index.some((ref) => ref.createdAt !== undefined && held.get(ref.id)?.createdAt === ref.createdAt)
+}
+
+/** `holder` with its song number as it is on this device, or without the number when the song is not here. */
+function renumbered<T extends object>(holder: T, place: SongPlace): T {
+  const { songId: there, ...rest } = holder as T & { songId?: unknown }
+  if (typeof there !== 'number') return holder
+  const here = place(there)
+  if (here === there) return holder
+  return (here === undefined ? rest : { ...rest, songId: here }) as T
+}
+
+/**
+ * A run is history, whatever became of its song: where the song is not here the run stays and only
+ * loses the number, as a run whose session did not come along loses that link. The run of a check's
+ * song task also carries the task's settings, and the song number is among them.
+ */
+function runPlaced<T extends Attempt>(run: T, place: SongPlace): T {
+  const moved = renumbered(run, place)
+  const params = run.params && renumbered(run.params, place)
+  return params === run.params ? moved : { ...moved, params }
+}
+
+/**
+ * A song item is nothing without its song: where the song is not here it is left out. Two rows of the
+ * old device that were the same bundled song come out under one key; the one played last is the state
+ * of the song.
+ */
+function itemsPlaced(items: SongItemState[], place: SongPlace): SongItemState[] {
+  const byKey = new Map<string, SongItemState>()
+  for (const item of items) {
+    const here = place(item.songId)
+    if (here === undefined) continue
+    const placed = here === item.songId ? item : { ...item, songId: here, key: `${here}:${item.level}` }
+    const other = byKey.get(placed.key)
+    if (!other || (placed.lastAt ?? -Infinity) > (other.lastAt ?? -Infinity)) byKey.set(placed.key, placed)
+  }
+  return [...byKey.values()]
+}
+
+/**
+ * A song milestone names its song in its key (`song:${songId}:${level}`), and a key is stored once: left
+ * on the old number it would swallow the milestone of whatever song holds that number here. Where the
+ * song is not here the milestone is left out; where two come out under one key the first one stays.
+ * Every other milestone passes as it is.
+ */
+function milestonesPlaced(milestones: Milestone[], place: SongPlace): Milestone[] {
+  const taken = new Set<string>()
+  const out: Milestone[] = []
+  for (const milestone of milestones) {
+    if (typeof milestone.songId !== 'number') {
+      out.push(milestone)
+      continue
+    }
+    const here = place(milestone.songId)
+    if (here === undefined) continue
+    const there = `song:${milestone.songId}:`
+    const key = milestone.key.startsWith(there) ? `song:${here}:${milestone.key.slice(there.length)}` : milestone.key
+    if (taken.has(key)) continue
+    taken.add(key)
+    out.push(here === milestone.songId ? milestone : { ...milestone, songId: here, key })
+  }
+  return out
+}
+
+/** A plan cannot ask for a song that is not here: such a song block is taken out, and the rest of the day stays. */
+function planPlaced(session: SessionRecord, place: SongPlace): SessionRecord {
+  let changed = false
+  const blocks: Block[] = []
+  for (const block of session.plan.blocks) {
+    const here = block.kind === 'song' ? place(block.songId) : undefined
+    if (block.kind !== 'song' || here === block.songId) {
+      blocks.push(block)
+      continue
+    }
+    changed = true
+    if (here !== undefined) blocks.push({ ...block, songId: here })
+  }
+  return changed ? { ...session, plan: { ...session.plan, blocks } } : session
+}
+
+/** A check that was taken stays whole. Its song task and the run it keeps of it name the song as this device does, or not at all. */
+function checkPlaced(test: TestRecord, place: SongPlace): TestRecord {
+  const tasks = Array.isArray(test.tasks) ? test.tasks.map((task: TestTask) => (task?.params ? { ...task, params: renumbered(task.params, place) } : task)) : test.tasks
+  const results = Array.isArray(test.results) ? test.results.map((r) => (r?.attempt ? { ...r, attempt: runPlaced(r.attempt, place) } : r)) : test.results
+  return { ...test, tasks, results }
+}
+
+/**
+ * The rows of a backup with every song number read on this device: the key and the number of a song
+ * item, the number on a run (also on the runs a check keeps), the key and the number of a song
+ * milestone, the song blocks of the plans and the song tasks of the checks. Nothing else in a backup
+ * names a song by its row: the goal song and the key choices go by the bundled id.
+ */
+function withSongsPlaced(rows: BackupRows, place: SongPlace): BackupRows {
+  return {
+    ...rows,
+    songItems: itemsPlaced(rows.songItems, place),
+    attempts: rows.attempts.map((run) => runPlaced(run, place)),
+    sessions: rows.sessions.map((session) => planPlaced(session, place)),
+    tests: rows.tests.map((test) => checkPlaced(test, place)),
+    milestones: milestonesPlaced(rows.milestones, place),
+  }
+}
+
+/** The rows an import takes out of a backup: all of a version 2 file, the guitar rows of a version 1 file. */
+function rowsTaken(backup: Backup): BackupRows {
+  return backup.version === 1 ? rowsOfSide(backup, 'guitar') : backup
+}
+
+/**
+ * The bundled songs the progress in a backup hangs on: the songs its rows name, out of its own list.
+ * They have to be on the device before the import, or their rows find no song here and are left out
+ * (`restoreBackup` in the Settings helpers sees to it). Nothing for a file without the list. Nothing
+ * either for a file that cannot be read: the import says what is the matter with it.
+ */
+export function songsBackupNeeds(json: string): Array<SongRef & { builtinId: string }> {
+  let backup: Backup
+  try {
+    backup = readBackup(json)
+  } catch {
+    return []
+  }
+  if (!backup.songIndex) return []
+  const named = new Set<number>()
+  withSongsPlaced(rowsTaken(backup), (id) => {
+    named.add(id)
+    return id
+  })
+  return backup.songIndex.filter((ref): ref is SongRef & { builtinId: string } => ref.builtinId !== undefined && named.has(ref.id))
+}
+
 /**
  * Restores a backup. Version 2 holds both instruments and replaces everything. Version 1 was written
  * before singing existed and is a guitar backup: it replaces the guitar rows and leaves every singing
  * row exactly as it is. Only its guitar rows are taken: a copy of the app that still runs the old code
  * on a device that already sings writes version 1 with the singing rows in it, and those must not come
  * back over the ones stored here. Either way every session goes in stamped.
+ *
+ * A file that lists its songs (`songIndex`) has every song number read on this device first: progress
+ * on a song goes to the row that song has here, and what belongs to a song that is not here is left out
+ * rather than handed to the song that holds its number (`withSongsPlaced`). A file without the list is
+ * taken number for number, as it always was.
  * The numbers returned are the rows that were put in.
  */
 export async function importTrainingData(json: string): Promise<{ attempts: number; skills: number }> {
   const backup = readBackup(json)
   const guitarOnly = backup.version === 1
-  const taken: BackupRows = guitarOnly ? rowsOfSide(backup, 'guitar') : backup
-  const rows: BackupRows = { ...taken, sessions: stampedSessions(taken.sessions) }
+  const taken = rowsTaken(backup)
+  // The stamps first: the side of a session without one is read from its blocks, and a song block may be taken out below.
+  const stamped: BackupRows = { ...taken, sessions: stampedSessions(taken.sessions) }
+  const rows = backup.songIndex ? withSongsPlaced(stamped, songsOnThisDevice(backup.songIndex, await songRefs())) : stamped
   await db.transaction('rw', TRAINING_TABLES, async () => {
     if (guitarOnly) {
       await deleteSide('guitar')
@@ -584,10 +831,31 @@ export async function importTrainingData(json: string): Promise<{ attempts: numb
   return { attempts: rows.attempts.length, skills: rows.skillStates.length }
 }
 
-/** Deletes the training data of one instrument and leaves the other's alone, or of both when none is named. */
+/**
+ * Makes the songs to sing as new: no best runs, no plays, no level sung last. That is practice history,
+ * kept on the song row, where the library and the song page read it ("Sung 4 times", the level a song
+ * opens on). The rows and their numbers stay, and so does everything a guitar song remembers:
+ * "Your songs are kept" means for a guitar song what it always meant.
+ */
+function forgetSungResults(): Promise<unknown> {
+  return db.songs.filter((song) => instrumentOf(song) === 'voice').modify({ bestScores: {}, playCount: 0, lastLevel: null, lastSpeed: 1 })
+}
+
+/**
+ * Deletes the training data of one instrument and leaves the other's alone, or of both when none is named.
+ *
+ * A reset that takes the singing takes what the sung songs remember with it (`forgetSungResults`): a
+ * song to sing cannot be deleted, so nothing else would ever clear it. Only a reset does this. An import
+ * leaves every song row alone, and a reset of the guitar never opens the song table.
+ */
 export async function resetTrainingData(instrument?: InstrumentId): Promise<void> {
-  await db.transaction('rw', TRAINING_TABLES, async () => {
+  if (instrument === 'guitar') {
+    await db.transaction('rw', TRAINING_TABLES, () => deleteSide('guitar'))
+    return
+  }
+  await db.transaction('rw', [...TRAINING_TABLES, db.songs], async () => {
     if (instrument === undefined) await clearTrainingTables()
     else await deleteSide(instrument)
+    await forgetSungResults()
   })
 }

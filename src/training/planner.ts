@@ -57,6 +57,7 @@ import {
   UNLOCK_RATING,
   WARMUP_COMFORT_RATING,
 } from './constants'
+import { VOICE_LEVELS } from '../songs/vocal/levels'
 import { stepWithin } from './learner'
 import { songLevelDone, songLowStreak } from './review'
 import { prerequisitesSolid } from './skills'
@@ -97,6 +98,8 @@ export interface PlannerInput {
   warmupCategories?: SkillCategory[]
   /** The longest an exercise is written out, in bars (see `fitRounds`). Default 32. */
   maxBars?: number
+  /** The shortest an exercise is written out, in bars (see `fitRounds`). Default 4, the shortest there is. */
+  minBars?: number
   /** Minutes per block for each daily time; the day lasts what its template adds up to. Default SESSION_TEMPLATES. */
   templates?: Record<Prefs['dailyMinutes'], SessionTemplate>
   /** Speeds a song may be asked for, slowest first. Default SONG_SPEED_STEPS; with a single speed no song is ever slowed down. */
@@ -120,6 +123,21 @@ export interface PlannerInput {
   sameDrillBy?: 'generator' | 'skill'
   /** false: song blocks carry no loop of the bars that went badly. Default true. */
   loopWeakBars?: boolean
+  /**
+   * true: a learner with one skill left to finish does not get it as the main exercise day after day.
+   * When every skill in line has been the main exercise FOCUS_REPEAT_LIMIT_DAYS days running, a
+   * finished skill takes the day, the one that has waited longest; and a day with a second exercise
+   * and nothing else in line gets a finished skill for it, by turns as well. Default false: the skill
+   * that is left is the main exercise every day and the day has no second exercise, as it always was.
+   */
+  finishedTakeTurns?: boolean
+  /**
+   * An easier day for an instrument whose exercises get easier by the step: every step exercise starts
+   * this many steps under the step reached (never under the first), as on a day back after a break.
+   * A warm-up is one step easier on any day and is eased once, not twice. Tempos are not touched.
+   * Default 0.
+   */
+  stepsEasier?: number
 }
 
 /** Minutes per block of one session length. */
@@ -167,7 +185,11 @@ export interface PlannerCopy {
   comebackQuick: string
   /** Explanation line of a comeback day; `percent` is how much slower tempos are. */
   comebackDay: (percent: number) => string
+  /** Explanation line of a comeback day with a song; `level` is numbered as the learner sees it. */
+  comebackSong: (level: number) => string
   severalSongs: (count: number) => string
+  /** Why the main exercise was chosen, when it is simply the first in line (no full stop). */
+  bestFit: string
   song: SongCopy
 }
 
@@ -184,7 +206,9 @@ export const GUITAR_PLANNER_COPY: PlannerCopy = {
   ear: (skillName) => `Ear training: ${skillName}. Listen, then find the note on your guitar`,
   comebackQuick: 'Welcome back after a break: everything starts a little slower.',
   comebackDay: (percent) => `Everything is ${percent} % slower and there are no skill checks today.`,
+  comebackSong: (level) => `A song one level easier than usual (level ${level}).`,
   severalSongs: (count) => `${count} songs today, so you do not play one song over and over.`,
+  bestFit: 'It is the best fit for your goals',
   song: {
     movedUp: (level) => `You played level ${level} well at full speed, so we are moving up a level`,
     wentBack: (level, to) => `Level ${level} was too hard twice in a row, so we are going back to level ${to}`,
@@ -202,9 +226,31 @@ export const GUITAR_PLANNER_COPY: PlannerCopy = {
 }
 
 /**
+ * The name of a level of a song to sing as the song page gives it ("Whole tune"), by its index 0 to 5;
+ * undefined for a number that is no level. Read from the levels themselves, so a level renamed there is
+ * renamed in every sentence of a plan, a check, a card and a milestone, and there is no second list to
+ * keep in step.
+ */
+export function sungLevelName(index: number): string | undefined {
+  return Number.isInteger(index) ? VOICE_LEVELS[index]?.name : undefined
+}
+
+/**
+ * A level of a song to sing inside a sentence: its name in quotes. `level` is numbered as the learner
+ * sees it (1 = the easiest). A number that is no level keeps its number, never "undefined".
+ */
+export function sungLevel(level: number): string {
+  const name = sungLevelName(level - 1)
+  return name === undefined ? `level ${level}` : `"${name}"`
+}
+
+/**
  * The same sentences for a singer. Nothing is "played", there are no hands, strings or frets, and a
  * song has one speed, so no sentence promises a slower or a faster one: an easier day is "easier"
  * (tempo skills slow down a little, step skills go one step back; "easier" is true of both).
+ * A level of a song is named as its block is titled and as the song page names it ("Whole tune"),
+ * never by a number: the title beside the sentence shows the name, and a number is a second name for
+ * the same thing. And a singer is never told about goals: the set-up asks a singer for none.
  */
 export const VOICE_PLANNER_COPY: PlannerCopy = {
   firstSteps: 'First steps: easy notes in the middle of your voice before anything else.',
@@ -213,14 +259,16 @@ export const VOICE_PLANNER_COPY: PlannerCopy = {
   ear: (skillName) => `Listening: ${skillName}. Listen, then sing the note back`,
   comebackQuick: 'Welcome back after a break: everything starts a little easier.',
   comebackDay: () => 'Everything is a little easier and there are no skill checks today.',
+  comebackSong: (level) => `A song one level easier than usual: ${sungLevel(level)}.`,
   severalSongs: (count) => `${count} songs today, so you do not sing one song over and over.`,
+  bestFit: 'It is what your voice is ready for next',
   song: {
-    movedUp: (level) => `You sang level ${level} well, so we are moving up a level`,
-    wentBack: (level, to) => `Level ${level} was too hard twice in a row, so we are going back to level ${to}`,
-    hardLastTime: (level) => `Level ${level} was hard last time, so we are taking it once more`,
-    wellBelowFullSpeed: (level) => `You sang level ${level} well, so here it is once more`,
-    cleared: (level) => `You cleared level ${level}`,
-    morePractice: (level) => `Level ${level} still needs a bit more practice`,
+    movedUp: (level) => `You sang ${sungLevel(level)} well, so next comes ${sungLevel(level + 1)}`,
+    wentBack: (level, to) => `${sungLevel(level)} was too hard twice in a row, so we are going back to ${sungLevel(to)}`,
+    hardLastTime: (level) => `${sungLevel(level)} was hard last time, so we are taking it once more`,
+    wellBelowFullSpeed: (level) => `You sang ${sungLevel(level)} well, so here it is once more`,
+    cleared: (level) => `${sungLevel(level)} went well, so here it is once more`,
+    morePractice: (level) => `${sungLevel(level)} still needs a bit more practice`,
     firstSong: 'A song at an easy level, one line at a time',
     newSong: 'A song you have not sung yet, at the level of your other songs',
     mediumLevel: 'A song at a medium level',
@@ -436,12 +484,16 @@ export function roundSeconds(tempo: number, bars: number): number {
  * The exercise gets longer before it gets more rounds, and never more than MAX_ROUNDS.
  * `maxBars` is the longest one round may be: a voice needs its rests, so a sung round stops at 8 bars
  * and a long block repeats it up to the round limit (the block is then shorter than its minutes).
+ * `minBars` is the shortest one round may be: a short block then gets fewer rounds, not shorter ones.
+ * Four bars of a sung exercise can be one held note, and a round of one note moved a rating, a step
+ * and the next day's plan. Where the two limits leave no length between them, the shortest round wins.
  */
-export function fitRounds(minutes: number, tempo: number, maxBars = DEFAULT_MAX_BARS): { bars: number; reps: number } {
+export function fitRounds(minutes: number, tempo: number, maxBars = DEFAULT_MAX_BARS, minBars = ROUND_BARS[0]): { bars: number; reps: number } {
   const seconds = minutes * 60
-  const fitting = ROUND_BARS.filter((bars) => bars <= maxBars)
-  // A limit under the shortest exercise there is still gets the shortest one.
-  const lengths = fitting.length > 0 ? fitting : [ROUND_BARS[0]]
+  const longEnough = ROUND_BARS.filter((bars) => bars >= minBars)
+  const fitting = longEnough.filter((bars) => bars <= maxBars)
+  // A limit under the shortest exercise there is still gets the shortest one (of those long enough).
+  const lengths = fitting.length > 0 ? fitting : [longEnough[0] ?? ROUND_BARS[ROUND_BARS.length - 1]]
   for (const bars of lengths) {
     const reps = Math.round(seconds / roundSeconds(tempo, bars))
     if (reps <= MAX_ROUNDS) return { bars, reps: Math.max(1, reps) }
@@ -749,9 +801,9 @@ function makeExercise(
 }
 
 /** Sets the rounds, and the length of the exercise, from the block's minutes and tempo. */
-function withRounds(b: ExerciseBlock, ear: boolean, maxBars?: number): ExerciseBlock {
+function withRounds(b: ExerciseBlock, ear: boolean, maxBars?: number, minBars?: number): ExerciseBlock {
   if (ear) return { ...b, reps: clamp(Math.round((b.minutes * 60) / EAR_ROUND_SECONDS), 1, MAX_ROUNDS) }
-  const { bars, reps } = fitRounds(b.minutes, b.tempo, maxBars)
+  const { bars, reps } = fitRounds(b.minutes, b.tempo, maxBars, minBars)
   return { ...b, reps, params: { ...b.params, bars } }
 }
 
@@ -811,7 +863,9 @@ export function planSession(input: PlannerInput): SessionPlan {
   const comeback = input.daysSinceLastSession !== undefined && input.daysSinceLastSession >= COMEBACK_AFTER_DAYS
   const dayFactor = comeback ? COMEBACK_TEMPO_FACTOR : 1
   // A day that slows tempo skills down takes step skills one step back: for them slower is not easier.
-  const dayStepsEasier = dayFactor < 1 ? 1 : 0
+  // So does a day the caller asks to be easier (`stepsEasier`); the two do not add up.
+  const askedEasier = Number.isFinite(input.stepsEasier) ? Math.max(0, Math.floor(input.stepsEasier as number)) : 0
+  const dayStepsEasier = Math.max(dayFactor < 1 ? 1 : 0, askedEasier)
   const explanation: string[] = []
   const idPrefix = input.idPrefix ?? ''
   const copy = plannerCopy(input.copy)
@@ -835,12 +889,24 @@ export function planSession(input: PlannerInput): SessionPlan {
       if (b.kind !== 'song') {
         // The same variation of a drill all day (and at every tempo), the next one the next day the skill comes up.
         const seeded = { ...b, params: { ...b.params, seed: input.practiceDays?.[b.skillId] ?? 0 } }
-        return withRounds(seeded, isEarExercise(b, skills), input.maxBars)
+        return withRounds(seeded, isEarExercise(b, skills), input.maxBars, input.minBars)
       }
       const song = library.find((x) => x.id === b.songId)
       return song ? { ...b, passes: fitSongPasses(b.minutes, atLevel(song, b.level), b.speed) } : b
     }
-    const out = blocks.map((b, i) => ({ ...timed(b), id: `${idPrefix}${date}-${i}-${b.kind}` }) as Block)
+    // With a limit on the length of a round a block can be far shorter than the minutes its template
+    // set aside (six rounds of 8 bars at 60 are under four minutes of a seven-minute block), and the
+    // plan said "about 7 min" over it and "30 min plan" over a day of seventeen. Such a plan says what
+    // its rounds and passes really take, in whole minutes; the day is their sum. A plan without a
+    // limit under the usual one fills its minutes (`fitRounds`), and its blocks keep them: a guitar
+    // plan is as it was, also when the usual limit is named.
+    const roundsLimited = (input.maxBars ?? DEFAULT_MAX_BARS) < DEFAULT_MAX_BARS
+    const labelled = (b: Block): Block => {
+      if (!roundsLimited || b.kind === 'test') return b
+      const one = planPlayingMinutes({ blocks: [b] }, library, skills)
+      return { ...b, minutes: Math.max(1, Math.round(one)) }
+    }
+    const out = blocks.map((b, i) => ({ ...labelled(timed(b)), id: `${idPrefix}${date}-${i}-${b.kind}` }) as Block)
     return { date, minutes: out.reduce((s, b) => s + b.minutes, 0), dayFactor: factor, blocks: out, explanation: explanation.slice(0, 6) }
   }
 
@@ -893,8 +959,17 @@ export function planSession(input: PlannerInput): SessionPlan {
   // ratings say: they carry on with what the lessons taught instead of going back to open strings.
   const graduate = skills.some((s) => s.tier >= 1 && taught.has(s.id))
   const beginner = !graduate && Math.max(0, ...skills.filter((s) => s.tier <= 1).map((s) => ratings[s.id])) < BEGINNER_MAX_RATING
+  // What other skills are built on.
+  const builtOn = new Set(skills.flatMap((s) => s.prerequisites))
+  // A first-steps skill that other skills build on is not behind the learner while it has never reached
+  // the unlock line: everything built on it, all the way up, is closed until it does (unlock.ts). As a
+  // recap every few days and a warm-up once a week it took a singer who was solid on everything the
+  // lessons taught three weeks and more to get there, and some never did. So until then it takes its
+  // turn as a main exercise. By the stored rating: one that was solid and has only rested is refreshed
+  // by the warm-up (`fading` below). No first-steps skill of the guitar has anything built on it.
+  const foundationToBuild = (s: SkillDef) => s.tier === 0 && builtOn.has(s.id) && rawRatings[s.id] < UNLOCK_RATING
   // Past beginner mode the tier 0 basics are behind the learner: they stay as warm-ups only.
-  const inScope = (s: SkillDef) => (beginner ? s.tier <= 1 : s.tier >= 1)
+  const inScope = (s: SkillDef) => (beginner ? s.tier <= 1 : s.tier >= 1 || foundationToBuild(s))
   // One new thing at a time: while a few skills are still new to the learner, nothing brand-new is started.
   const known = (s: SkillDef) => attemptsOf(s.id) > 0 || ratings[s.id] > 0
   const beingLearned = unlockedSkills.filter(
@@ -914,7 +989,38 @@ export function planSession(input: PlannerInput): SessionPlan {
   const priority = (s: SkillDef) => focusPriority(s, stateOf(s.id), prefs, nowMs, ratings, attemptsOf(s.id) > 0 || earned(s))
   // Beginners do the tier 0 basics first, until they have had a fair amount of practice on them.
   const basicsFirst = (s: SkillDef) => (beginner && s.tier === 0 && attemptsOf(s.id) < FAMILIAR_ATTEMPTS ? 0 : 1)
-  const ranked = [...candidates].sort((a, b) => basicsFirst(a) - basicsFirst(b) || priority(b) - priority(a))
+  // Among finished skills the one that has waited longest goes first. A finished skill has a priority
+  // of exactly zero, so once several are finished nothing but the order of the list told them apart,
+  // and the same main exercise came back two days in three. Only there: two skills that are level
+  // anywhere else (both rusted to nothing; one never practised) keep the order of the list, as they
+  // always did, so no plan of a learner who is still learning is moved by this.
+  const waitingSince = (s: SkillDef) => stateOf(s.id)?.lastPracticedAt ?? 0
+  const finishedByTurns = (a: SkillDef, b: SkillDef) => (priority(a) === 0 && priority(b) === 0 ? waitingSince(a) - waitingSince(b) : 0)
+  // Such a first-steps skill goes first in line once it is all that a skill not yet open waits for:
+  // with it at the line that skill would open, so every round of it now is a round towards something
+  // new. By its usual priority it took its turn about one day in five, and on a ten-minute day (one
+  // exercise) the skills no lesson taught waited two weeks and more for it alone. While something else
+  // under them is still on its way it keeps its usual turn, and the limit on repeating a main exercise
+  // (below) gives every third day to another one. Nothing here is met by the guitar.
+  const waitedFor = new Set(
+    beginner
+      ? []
+      : skills
+          .filter(foundationToBuild)
+          .filter((s) => skills.some((t) => !unlocked(t) && prerequisitesSolid(t, { ...ratings, [s.id]: UNLOCK_RATING }, skillById)))
+          .map((s) => s.id),
+  )
+  const waitedForFirst = (s: SkillDef) => (waitedFor.has(s.id) ? 0 : 1)
+  const ranked = [...candidates].sort(
+    (a, b) => basicsFirst(a) - basicsFirst(b) || waitedForFirst(a) - waitedForFirst(b) || priority(b) - priority(a) || finishedByTurns(a, b),
+  )
+  // The finished skills that are not in line, the one that has waited longest first. They stand in
+  // where the line runs out (`finishedTakeTurns`): with a single skill left to finish, that skill was
+  // the main exercise every day for weeks, and a long day had no second exercise. Empty by default,
+  // and empty while nothing is finished or everything is (then the finished skills are the line).
+  const finishedInTurn = input.finishedTakeTurns
+    ? choosable.filter((s) => inScope(s) && ratings[s.id] >= MASTERED_RATING && !candidates.includes(s)).sort((a, b) => waitingSince(a) - waitingSince(b))
+    : []
   const firstSteps = copy.firstSteps
 
   // Focus selection
@@ -935,7 +1041,6 @@ export function planSession(input: PlannerInput): SessionPlan {
   // short day has no recap, and on a long one the recap goes to a review that is due first. So when it
   // has not been practised for a week it is the warm-up of the day, well before any rust sets in.
   // No first-steps skill of the guitar has anything built on it, so nothing changes there.
-  const builtOn = new Set(skills.flatMap((s) => s.prerequisites))
   // Never practised (rated by a check, or in the set-up) is not "long ago": nothing has had time to fade.
   const restingSince = (s: SkillDef) => stateOf(s.id)?.lastPracticedAt ?? Infinity
   const fading = warmupPool
@@ -953,8 +1058,14 @@ export function planSession(input: PlannerInput): SessionPlan {
     focus = pinned
     focusNote = 'You pinned it'
   } else {
-    focus = ranked.find((s) => mainExercise(s) && !repeated(s.id)) ?? ranked.find(mainExercise) ?? ranked.find(notWarmup) ?? ranked[0]
-    focusNote = ranked[0] && focus && ranked[0].id !== focus.id ? 'Next in line, so your practice stays varied' : 'It is the best fit for your goals'
+    focus =
+      ranked.find((s) => mainExercise(s) && !repeated(s.id)) ??
+      finishedInTurn.find((s) => mainExercise(s) && !repeated(s.id)) ??
+      ranked.find(mainExercise) ??
+      ranked.find(notWarmup) ??
+      ranked[0]
+    focusNote =
+      ranked[0] && focus && ranked[0].id !== focus.id ? 'Next in line, so your practice stays varied' : focus && waitedFor.has(focus.id) ? 'The next exercises build on it' : copy.bestFit
   }
   // Where "the same drill" means the same skill, the main exercise may still be the skill of the
   // warm-up: it is pinned, or it is all that is in line (a day that leaves an area out, a learner with
@@ -1059,7 +1170,7 @@ export function planSession(input: PlannerInput): SessionPlan {
     explanation.push(copy.comebackDay(Math.round((1 - COMEBACK_TEMPO_FACTOR) * 100)))
     if (strongest.length > 0) explanation.push(`Recapping what you are best at: ${strongest.map((s) => s.name).join(', ')}.`)
     if (beginner) explanation.push(firstSteps)
-    if (song) explanation.push(`A song one level easier than usual (level ${song.level + 1}).`)
+    if (song) explanation.push(copy.comebackSong(song.level + 1))
     return finish(drafts, dayFactor)
   }
 
@@ -1081,6 +1192,11 @@ export function planSession(input: PlannerInput): SessionPlan {
     // written by one generator, another skill is another drill (`others` never holds the main skill).
     const otherDrill = (s: SkillDef) => input.sameDrillBy === 'skill' || s.generators[0] !== focus.generators[0]
     second = others.find((s) => s.category !== focus.category && otherDrill(s)) ?? others.find(otherDrill) ?? others[0]
+    // Nothing else in line: a finished skill, from another area if there is one (see `finishedInTurn`).
+    if (!second) {
+      const finished = finishedInTurn.filter((s) => s.id !== focus.id && mainExercise(s) && otherDrill(s))
+      second = finished.find((s) => s.category !== focus.category) ?? finished[0]
+    }
   }
   if (tpl.second > 0 && !second) extra += tpl.second
   if (focus) inPlan.add(focus.id)

@@ -3,6 +3,7 @@
  * for a voice that does exactly one thing. (What a voice through a phone really reports is the business
  * of voice.sim.test.ts.) Every test names the rule it would fail without.
  */
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { PitchFrame } from '../../../audio/AudioEngine'
 import { constantBeatGrid } from '../../../chart/timing'
@@ -26,7 +27,7 @@ const SETTINGS = { clarityThreshold: 0.85, a4: 440 }
 
 type NoteSpec = [time: number, duration: number, midi: number]
 
-function sungChart(specs: NoteSpec[], o: { judge?: Partial<VoiceJudge>; cues?: VoiceCue[]; bpm?: number } = {}): { chart: Chart; notes: ChartNote[] } {
+function sungChart(specs: NoteSpec[], o: { judge?: Partial<VoiceJudge>; cues?: VoiceCue[]; bpm?: number; lineStarts?: number[] } = {}): { chart: Chart; notes: ChartNote[] } {
   const bpm = o.bpm ?? 60
   const notes: ChartNote[] = specs.map(([time, duration, midi], id) => ({ id, time, duration, midi, string: 0, fret: 0, velocity: 0.8, chordId: id }))
   const duration = Math.max(...specs.map(([time, length]) => time + length)) + 2
@@ -37,7 +38,7 @@ function sungChart(specs: NoteSpec[], o: { judge?: Partial<VoiceJudge>; cues?: V
     notes,
     beats: constantBeatGrid(bpm, 0, duration),
     tempos: [{ time: 0, bpm }],
-    voice: { judge: { band: 80, minShare: 0.5, ...o.judge }, cues: o.cues ?? [], low: Math.min(...midis), high: Math.max(...midis), tonic: 60, shift: 0, lineStarts: [specs[0][0]] },
+    voice: { judge: { band: 80, minShare: 0.5, ...o.judge }, cues: o.cues ?? [], low: Math.min(...midis), high: Math.max(...midis), tonic: 60, shift: 0, lineStarts: o.lineStarts ?? [specs[0][0]] },
   })
   return { chart, notes }
 }
@@ -291,6 +292,211 @@ describe('in tune, in any octave', () => {
   })
 })
 
+describe('a note written an octave from the one before it', () => {
+  // Any octave counts, so that a low voice can sing lanes set for a high one. Folded note by note,
+  // that made the octave itself nothing: home, the octave above, home was three notes in tune for a
+  // singer who held home and never moved, on the very steps that end on the octave.
+  /** A slide as the exercise writes it: home, a beat of rest, the octave above, a beat of rest, home held. */
+  const SLIDE: NoteSpec[] = [[1, 1, 48], [3, 1, 60], [5, 2, 48]]
+  /** A jump, joined up: home, the octave above, home. */
+  const JUMP: NoteSpec[] = [[1, 1, 48], [2, 1, 60], [3, 2, 48]]
+  const asWritten = (specs: NoteSpec[], shift = 0): Sound[] => specs.map(([time, duration, midi]) => ({ from: time, to: time + duration, midi: midi + shift }))
+  const statuses = (t: VoiceTracker, n: number) => Array.from({ length: n }, (_, id) => t.stateOfNote(id)?.status)
+
+  it('sung as written it counts, and so does the whole of it an octave lower or higher: the jump is there', () => {
+    for (const specs of [SLIDE, JUMP]) {
+      for (const shift of [0, -12, 12]) {
+        const t = sing(trackerFor(specs), asWritten(specs, shift), 8)
+        expect(t.summary(), `${shift}`).toMatchObject({ perfects: 3, goods: 0, misses: 0 })
+        expect(t.progressOf(1)?.octave, `${shift}`).toBe(shift / 12)
+      }
+    }
+  })
+
+  it('held on the note before, it is not the octave: the note that was to be an octave up is missed, and reads as under', () => {
+    // Home sung again for every note of the slide.
+    const again = sing(trackerFor(SLIDE), SLIDE.map(([time, duration]) => ({ from: time, to: time + duration, midi: 48 })), 8)
+    expect(statuses(again, 3)).toEqual(['hit', 'miss', 'hit'])
+    // Nothing of its bar stays filled: what was sung there was the note before, again.
+    expect(again.progressOf(1)).toMatchObject({ status: 'miss', reason: 'low', octave: -1, share: 0 })
+    // One unbroken hum on home through the whole jump.
+    const hum = sing(trackerFor(JUMP), [{ from: 1, to: 5, midi: 48 }], 8)
+    expect(statuses(hum, 3)).toEqual(['hit', 'miss', 'hit'])
+    expect(hum.progressOf(1)?.reason).toBe('low')
+    expect(voiceFeedbackOf(hum.summary())?.reasons.low).toBe(1)
+    // The same a whole octave under the lanes: still one held note.
+    const low = sing(trackerFor(JUMP), [{ from: 1, to: 5, midi: 36 }], 8)
+    expect(statuses(low, 3)).toEqual(['hit', 'miss', 'hit'])
+  })
+
+  it('down an octave works the same way: held on the upper note, the lower one reads as over', () => {
+    const down: NoteSpec[] = [[1, 1, 60], [2, 1, 48], [3, 2, 60]]
+    const hum = sing(trackerFor(down), [{ from: 1, to: 5, midi: 60 }], 8)
+    expect(statuses(hum, 3)).toEqual(['hit', 'miss', 'hit'])
+    expect(hum.progressOf(1)).toMatchObject({ reason: 'high', octave: 1 })
+    expect(sing(trackerFor(down), asWritten(down), 8).summary()).toMatchObject({ perfects: 3, misses: 0 })
+  })
+
+  it('it is measured from the last note that counted: a missed note between the two does not hide the octave', () => {
+    const climb: NoteSpec[] = [[1, 1, 48], [2, 1, 55], [3, 1, 60]]
+    // Home, nothing, and home again where the octave is written.
+    const t = sing(trackerFor(climb), [{ from: 1, to: 2, midi: 48 }, { from: 3, to: 4, midi: 48 }], 6)
+    expect(statuses(t, 3)).toEqual(['hit', 'miss', 'miss'])
+    // And once the octave was missed, the home that follows is measured from the home before it: the same note, nothing to ask.
+    const hum = sing(trackerFor(SLIDE), [{ from: 1, to: 7, midi: 48 }], 8)
+    expect(hum.stateOfNote(2)?.status).toBe('hit')
+  })
+
+  it('everything else folds as before: a top note reached from another note may be taken an octave down', () => {
+    // 1, 5, 8 with the 8 sung as 1: the note before it is the fifth, not an octave away.
+    const climb: NoteSpec[] = [[1, 1, 48], [2, 1, 55], [3, 1, 60]]
+    const t = sing(trackerFor(climb), [{ from: 1, to: 2, midi: 48 }, { from: 2, to: 3, midi: 55 }, { from: 3, to: 4, midi: 48 }], 6)
+    expect(t.summary()).toMatchObject({ perfects: 3, misses: 0 })
+    expect(t.progressOf(2)?.octave).toBe(-1)
+    // A singer who changes octave in the middle of a tune keeps every note that is not an octave from the last.
+    const tune: NoteSpec[] = [[1, 1, 60], [2, 1, 62], [3, 1, 64], [4, 1, 65]]
+    const dropped = sing(trackerFor(tune), tune.map(([time, duration, midi], i) => ({ from: time, to: time + duration, midi: i < 2 ? midi : midi - 12 })), 7)
+    expect(dropped.summary()).toMatchObject({ perfects: 4, misses: 0 })
+  })
+
+  it('it is asked within a turn only: after a breath that starts a new line, or after the app has sung, any octave is free again', () => {
+    const two: NoteSpec[] = [[1, 1, 48], [5, 1, 60]]
+    const held: Sound[] = [{ from: 1, to: 2, midi: 48 }, { from: 5, to: 6, midi: 48 }]
+    // One line: the octave is asked.
+    expect(statuses(sing(trackerFor(two), held, 8), 2)).toEqual(['hit', 'miss'])
+    // The second note starts a new line.
+    expect(statuses(sing(trackerFor(two, { lineStarts: [1, 5] }), held, 8), 2)).toEqual(['hit', 'hit'])
+    // The app sings between the two (its call for the next answer).
+    expect(statuses(sing(trackerFor(two, { cues: [{ time: 3, duration: 0.5, midi: 60 }] }), held, 8), 2)).toEqual(['hit', 'hit'])
+  })
+
+  it('a moment of the note before at the start of the octave, or the detector an octave out for a moment, does not change where it was sung', () => {
+    // A singer 150 ms late: the first of the upper note is still the lower one.
+    const late = sing(trackerFor(JUMP), JUMP.map(([time, duration, midi]) => ({ from: time + 0.15, to: time + duration + 0.15, midi })), 8)
+    expect(late.summary()).toMatchObject({ perfects: 3, misses: 0 })
+    // A fifth of the upper note read an octave down (a low voice does that to a detector).
+    const flipped = sing(trackerFor(JUMP), [
+      { from: 1, to: 2, midi: 48 },
+      { from: 2, to: 2.4, midi: 60 },
+      { from: 2.4, to: 2.6, midi: 48 },
+      { from: 2.6, to: 3, midi: 60 },
+      { from: 3, to: 5, midi: 48 },
+    ], 8)
+    expect(flipped.summary()).toMatchObject({ perfects: 3, misses: 0 })
+  })
+
+  it('the screen is told while it is sung: the bar of an octave that is not being sung does not fill, and the pitch is not shown as on a note', () => {
+    const hum: Sound[] = [{ from: 1, to: 5, midi: 48 }]
+    const upTo = (sounds: Sound[], until: number) => {
+      const t = trackerFor(JUMP)
+      t.seek(0)
+      const outcomes = listen(t, sounds, until)
+      return { t, last: outcomes[outcomes.length - 1] }
+    }
+    // Most of the way through the upper note, home still held. Home itself has had its verdict by now.
+    const held = upTo(hum, 2.8)
+    expect(held.t.progressOf(0)).toMatchObject({ status: 'hit' })
+    expect(held.t.progressOf(1)).toMatchObject({ status: 'pending', share: 0 })
+    expect(held.last.matches).toBe(false)
+    // A moment into it, when home has no verdict yet: where home has been sung so far is what counts.
+    const early = upTo(hum, 2.25)
+    expect(early.t.stateOfNote(0)?.status).toBe('pending')
+    expect(early.t.progressOf(1)).toMatchObject({ status: 'pending', share: 0 })
+    expect(early.last.matches).toBe(false)
+    // A singer who makes the jump sees the bar fill and the dot ringed as on the note.
+    const jumped = upTo(JUMP.map(([time, duration, midi]) => ({ from: time, to: time + duration, midi })), 2.8)
+    expect(jumped.t.progressOf(1)!.share).toBeGreaterThan(0.5)
+    expect(jumped.last.matches).toBe(true)
+    // So does one who sings the whole of it an octave under the lanes.
+    const low = upTo(JUMP.map(([time, duration, midi]) => ({ from: time, to: time + duration, midi: midi - 12 })), 2.8)
+    expect(low.t.progressOf(1)!.share).toBeGreaterThan(0.5)
+    expect(low.last.matches).toBe(true)
+    // And home, held, fills its own bars as ever: the first and the last.
+    const end = upTo(hum, 4.5)
+    expect(end.t.progressOf(2)!.share).toBeGreaterThan(0.5)
+    expect(end.last.matches).toBe(true)
+  })
+
+  it('the note after an octave that was not sung fills from its first moment: it is not measured from a note that is itself astray', () => {
+    // Home held through home, octave, home. When the last home begins the octave has no verdict yet
+    // (that takes a third of a second), and what has been sung in its place is home an octave under it.
+    // Measured from that, the last home read as an octave out too: its bar stood empty and the dot
+    // lost its ring until the miss was told, on a note that was being sung all along.
+    const t = trackerFor(JUMP)
+    t.seek(0)
+    const outcomes = listen(t, [{ from: 1, to: 5, midi: 48 }], 3.2)
+    expect(t.stateOfNote(1)?.status).toBe('pending')
+    expect(t.progressOf(1)!.share).toBe(0)
+    expect(t.progressOf(2)!.share).toBeGreaterThan(0.05)
+    expect(outcomes[outcomes.length - 1].matches).toBe(true)
+  })
+
+  it('a quick note before the leap, as "Happy Birthday" has it: the leap is asked of a singer who stays, and not lost to one who is a little late', () => {
+    // 80 beats a minute: two half beats on the lower note, the octave above for a beat, then on down.
+    const phrase: NoteSpec[] = [[1, 0.375, 55], [1.375, 0.375, 55], [1.75, 0.75, 67], [2.5, 0.75, 64]]
+    const sungAt = (late: number, leap = 67): Sound[] => phrase.map(([time, duration, midi]) => ({ from: time + late, to: time + duration + late, midi: midi === 67 ? leap : midi }))
+    expect(sing(trackerFor(phrase, { bpm: 80 }), sungAt(0), 5).summary()).toMatchObject({ perfects: 4, misses: 0 })
+    // The lower note again where the leap is written.
+    const stayed = sing(trackerFor(phrase, { bpm: 80 }), sungAt(0, 55), 5)
+    expect(statuses(stayed, 4)).toEqual(['hit', 'hit', 'miss', 'hit'])
+    expect(stayed.progressOf(2)?.reason).toBe('low')
+    // Late by what a singer is allowed: the first of the leap is still the note before, an octave under it, and the leap was made.
+    for (const late of [0.15, 0.25]) expect(sing(trackerFor(phrase, { bpm: 80 }), sungAt(late), 5).summary().misses, `${late} s late`).toBe(0)
+  })
+
+  /**
+   * A loop the way the player runs it: the song position wraps, the tracker is told, and what the
+   * microphone hears reaches it `lag` late. `sungAt` is the pitch sung at a position of a pass.
+   */
+  function looped(specs: NoteSpec[], from: number, to: number, passes: number, lag: number, sungAt: (position: number, pass: number) => number): VoiceTracker {
+    const t = trackerFor(specs)
+    const length = to - from
+    t.seek(from - lag)
+    t.setRange(from, to)
+    let pass = 0
+    for (let k = Math.round(-0.5 / HOP); k * HOP < passes * length + 0.3; k++) {
+      const wall = k * HOP
+      const p = wall < 0 ? 0 : Math.min(passes - 1, Math.floor(wall / length))
+      if (p > pass) {
+        t.nextPass()
+        pass = p
+      }
+      const position = from + (wall < 0 ? wall : wall - p * length)
+      // What reaches the detector now was sung `lag` ago.
+      const then = wall - lag - CENTRE
+      const thenPass = Math.floor(then / length)
+      const sung = then >= 0 && thenPass < passes
+      const frame: PitchFrame = sung ? { freq: midiToFreq(sungAt(from + then - thenPass * length, thenPass)), clarity: 0.95, rms: 0.05, time: wall } : { freq: 0, clarity: 0, rms: 0.001, time: wall }
+      t.frame(frame, position - lag, SETTINGS)
+      t.advance(position - lag)
+    }
+    t.advance(Number.POSITIVE_INFINITY)
+    return t
+  }
+
+  it('each pass of a loop is measured afresh: the first note of a pass is not held to the last note of the pass before', () => {
+    // The loop is the upper note, the home after it and half a second of rest, so the home has its
+    // verdict before the loop comes round. Sung as written the first time, and the whole of it an octave
+    // lower the second: the pass before ended on home where it is written, an octave from the note the
+    // new pass starts on, and that is no jump anyone was asked to make.
+    const t = looped(JUMP, 2, 5.5, 2, 0, (position, pass) => (position < 3 ? 60 : 48) - 12 * pass)
+    expect(t.summary()).toMatchObject({ total: 4, perfects: 4, misses: 0 })
+    // Within the pass it is asked as ever: the upper note held on into the home is two notes of four.
+    expect(looped(JUMP, 2, 5.5, 2, 0, () => 60).summary()).toMatchObject({ total: 4, perfects: 2, misses: 2 })
+  })
+
+  it('a note still open when the loop wraps is measured from the pass it belongs to', () => {
+    // The loop is home and the octave above it, and the sound arrives a quarter of a second late: the
+    // octave of each pass is still on its way when the next pass begins. It is held to the home of its
+    // own pass, not let off because the new pass has had no note yet.
+    const pair: NoteSpec[] = [[0, 1, 48], [1, 1, 60]]
+    expect(looped(pair, 0, 2, 3, 0.25, () => 48).summary()).toMatchObject({ total: 6, perfects: 3, misses: 3 })
+    expect(looped(pair, 0, 2, 3, 0.25, (position) => (position < 1 ? 48 : 60)).summary()).toMatchObject({ total: 6, perfects: 6, misses: 0 })
+    // The whole loop an octave under the lanes is the jump as well.
+    expect(looped(pair, 0, 2, 3, 0.25, (position) => (position < 1 ? 36 : 48)).summary()).toMatchObject({ total: 6, perfects: 6, misses: 0 })
+  })
+})
+
 describe('perfect or good', () => {
   const judgementAt = (band: VoiceJudge['band'], cents: number, perfectWithin?: number) =>
     sing(trackerFor(ONE, { judge: { band, perfectCents: perfectWithin } }), [{ from: 1, to: 2, midi: 60 + cents / 100 }], 3).stateOfNote(0)?.judgement
@@ -421,6 +627,72 @@ describe('long notes', () => {
     expect(sing(trackerFor(LONG, { judge: { sustain: true } }), [{ from: 1, to: 4.8, midi: 60 }], 6).stateOfNote(0)).toMatchObject({ status: 'hit', judgement: 'perfect' })
   })
 
+  /** The long note sung with a hole in the middle of it: on the note, nothing for `gap` seconds, on the note again to the end. */
+  const withHole = (gap: number, at = 3): Sound[] => [{ from: 1, to: at, midi: 60 }, { from: at + gap, to: 5, midi: 60 }]
+  const held = (sounds: Sound[], judge: Partial<VoiceJudge> = { sustain: true }, o: Listening = {}) => sing(trackerFor(LONG, { judge }), sounds, 6, o).stateOfNote(0)
+
+  it('with sustain on, a breath in the middle of a long note is letting go as well: a hole of more than 0.25 s is good at most', () => {
+    // "Hold a note steady" asks for one breath. A singer who stopped for 0.4 s inside every note had
+    // every note perfect, where letting go 0.4 s early was good: only the end of the note was looked at.
+    expect(held(withHole(0.4))).toMatchObject({ status: 'hit', judgement: 'good' })
+    expect(held(withHole(0.8))).toMatchObject({ status: 'hit', judgement: 'good' })
+    // Wherever in the note it is, and two short of the mark do not add up to one.
+    expect(held(withHole(0.4, 1.5))).toMatchObject({ status: 'hit', judgement: 'good' })
+    expect(held(withHole(0.4, 4.2))).toMatchObject({ status: 'hit', judgement: 'good' })
+    expect(held([{ from: 1, to: 2, midi: 60 }, { from: 2.2, to: 3.5, midi: 60 }, { from: 3.7, to: 5, midi: 60 }])).toMatchObject({ status: 'hit', judgement: 'perfect' })
+    // Where long notes are not asked to be held, four fifths of the note is all a perfect takes, as before.
+    expect(held(withHole(0.4), {})).toMatchObject({ status: 'hit', judgement: 'perfect' })
+  })
+
+  it('a hole of 0.25 s or less is a flicker, not a breath, and costs nothing', () => {
+    expect(held(withHole(0.2))).toMatchObject({ status: 'hit', judgement: 'perfect' })
+    expect(held(withHole(0.1, 1.5))).toMatchObject({ status: 'hit', judgement: 'perfect' })
+  })
+
+  it('leaving the note for that long is letting go of it, whatever is sung meanwhile', () => {
+    // A tone and a half under for 0.4 s, in the middle.
+    expect(held([{ from: 1, to: 3, midi: 60 }, { from: 3, to: 3.4, midi: 58.5 }, { from: 3.4, to: 5, midi: 60 }])).toMatchObject({ status: 'hit', judgement: 'good' })
+  })
+
+  it('a late start is not a hole: nothing was let go before the note was begun', () => {
+    expect(held([{ from: 1.5, to: 5, midi: 60 }])).toMatchObject({ status: 'hit', judgement: 'perfect' })
+    // Nor is a moment of the note hummed just before its time, and the note then begun late.
+    expect(held([{ from: 0.9, to: 0.98, midi: 60 }, { from: 1.4, to: 5, midi: 60 }])).toMatchObject({ status: 'hit', judgement: 'perfect' })
+  })
+
+  it('a hole is inside the note: the next note on the same pitch, begun early after a breath, is not this one taken up again', () => {
+    // Two long notes on one pitch with the 0.4 s breath a song writes between two lines (five of the
+    // songs have such a pair). The first is held to a tenth of a second before its end; the second is
+    // begun 0.2 s early. Its first moment falls where lateness is still allowed for the first note and
+    // is counted for it, 0.3 s after that note's last frame: a "hole" that was the written breath.
+    const pair: NoteSpec[] = [[1, 2, 60], [3.4, 2, 60]]
+    const t = sing(trackerFor(pair, { judge: { sustain: true }, lineStarts: [1, 3.4] }), [{ from: 1, to: 2.9, midi: 60 }, { from: 3.2, to: 5.4, midi: 60 }], 7)
+    expect(t.stateOfNote(0)).toMatchObject({ status: 'hit', judgement: 'perfect' })
+    expect(t.stateOfNote(1)).toMatchObject({ status: 'hit', judgement: 'perfect' })
+  })
+
+  it('...and a note let go too early is not made whole by the same pitch a moment after its end', () => {
+    // Let go 0.3 s before the end, and on the pitch again for a moment once the note is over.
+    expect(held([{ from: 1, to: 4.7, midi: 60 }, { from: 5.05, to: 5.2, midi: 60 }])).toMatchObject({ status: 'hit', judgement: 'good' })
+    // Held to within the allowance, the same moment after the end changes nothing either.
+    expect(held([{ from: 1, to: 4.8, midi: 60 }, { from: 5.05, to: 5.2, midi: 60 }])).toMatchObject({ status: 'hit', judgement: 'perfect' })
+  })
+
+  it('the hole is real time: at half speed 0.4 s is a fifth of a second of the song', () => {
+    // Song time: the note lasts from 1 to 5, which is eight seconds of singing.
+    expect(held(withHole(0.2), { sustain: true }, { speed: 0.5 })).toMatchObject({ status: 'hit', judgement: 'good' })
+    expect(held(withHole(0.1), { sustain: true }, { speed: 0.5 })).toMatchObject({ status: 'hit', judgement: 'perfect' })
+  })
+
+  it('a long note is one of a beat or more: a hole in a shorter one is not asked about', () => {
+    // 1.9 s with a hole of 0.3 s in it: 83 % of what has to be sung.
+    const note: NoteSpec[] = [[1, 1.9, 60]]
+    const sounds: Sound[] = [{ from: 1, to: 1.8, midi: 60 }, { from: 2.1, to: 2.9, midi: 60 }]
+    // At 30 beats a minute a beat is two seconds.
+    expect(sing(trackerFor(note, { judge: { sustain: true }, bpm: 30 }), sounds, 5).stateOfNote(0)).toMatchObject({ status: 'hit', judgement: 'perfect' })
+    expect(sing(trackerFor(note, { judge: { sustain: true }, bpm: 60 }), sounds, 5).stateOfNote(0)).toMatchObject({ status: 'hit', judgement: 'good' })
+  })
+
   it('a note shorter than a beat is not asked to be held', () => {
     // On the note from a tenth of a second before it, and let go 0.26 s before its end.
     const sounds = [{ from: 0.9, to: 1.24, midi: 60 }]
@@ -428,6 +700,22 @@ describe('long notes', () => {
     expect(sing(trackerFor([[1, 0.5, 60]], { judge: { sustain: true }, bpm: 60 }), sounds, 3).stateOfNote(0)).toMatchObject({ status: 'hit', judgement: 'perfect' })
     // At 120 bpm the same half second is a whole beat.
     expect(sing(trackerFor([[1, 0.5, 60]], { judge: { sustain: true }, bpm: 120 }), sounds, 3).stateOfNote(0)).toMatchObject({ status: 'hit', judgement: 'good' })
+  })
+
+  it('a vibrato, and a detector that drops a frame now and then, leave no hole in a held note', () => {
+    const swing = (t: number) => 60 + 0.7 * Math.sin(2 * Math.PI * 5.5 * t)
+    expect(held([{ from: 1, to: 5, midi: swing }], { sustain: true, band: 50 })).toMatchObject({ status: 'hit', judgement: 'perfect' })
+    // Every tenth frame lost, and now and then two in a row.
+    const t = trackerFor(LONG, { judge: { sustain: true } })
+    t.seek(0)
+    for (let k = Math.round(-0.5 / HOP); k * HOP < 6; k++) {
+      const time = k * HOP
+      const lost = k % 10 === 0 || k % 70 === 1
+      t.frame(lost ? { freq: 0, clarity: 0, rms: 0.05, time } : frameAt([{ from: 1, to: 5, midi: 60 }], time - CENTRE, time), time, SETTINGS)
+      t.advance(time)
+    }
+    t.advance(Number.POSITIVE_INFINITY)
+    expect(t.stateOfNote(0)).toMatchObject({ status: 'hit', judgement: 'perfect' })
   })
 
   it('vibrato: a swing of 70 cents around the note is on the note, at a band of 50', () => {
@@ -592,6 +880,100 @@ describe('the app\'s own cues', () => {
 
     it('a new run starts with a clean slate', () => {
       const t = sing(trackerFor(answer, { cues }), [{ from: 1.02, to: 2, midi: 60 }], 9)
+      t.reset()
+      expect(t.ownSoundHeard()).toBe(false)
+    })
+  })
+
+  describe('the clicks of the count-in, heard through the microphone', () => {
+    // The player counts in one click a beat, the last a beat before the run starts: at 60 beats a
+    // minute, with the run starting at 0, on -4, -3, -2 and -1.
+    const CLICKS = [-4, -3, -2, -1]
+    /** What the microphone makes of a click, or of a clap: a short burst of level with no pitch in it. */
+    const burst = (at: number): Sound => ({ from: at, to: at + 0.05, midi: 60, rms: 0.05, clarity: 0.2 })
+    /** A run whose count-in is heard with a burst this long after each click (null = none after that one); nobody sings. */
+    const countedIn = (lags: Array<number | null>, o: Listening = {}) =>
+      sing(trackerFor(ONE), CLICKS.flatMap((c, i) => (lags[i] === null ? [] : [burst(c + lags[i]!)])), 3, { from: -4.3, ...o })
+
+    it('a speaker is known by its steady lag, however late it is: the cue rule alone would let a late one through', () => {
+      // A wireless speaker is a quarter of a second behind, and the sound-delay setting need not know.
+      for (const lag of [0.02, 0.19, 0.25, 0.4]) expect(countedIn([lag, lag, lag, lag]).ownSoundHeard(), `${lag} s late`).toBe(true)
+      // Three clicks are enough.
+      expect(countedIn([0.25, null, 0.25, 0.25]).ownSoundHeard()).toBe(true)
+    })
+
+    it('sounds after the clicks at lags that differ are a person, and so are two sounds, or one', () => {
+      expect(countedIn([0.31, 0.12, 0.44, 0.15]).ownSoundHeard()).toBe(false)
+      expect(countedIn([0.25, null, null, 0.25]).ownSoundHeard()).toBe(false)
+      expect(countedIn([null, null, 0.4, null]).ownSoundHeard()).toBe(false)
+      expect(countedIn([null, null, null, null]).ownSoundHeard()).toBe(false)
+    })
+
+    it('the lag is real time: at half speed a speaker 0.25 s late is still one, and 0.8 s late is not looked for', () => {
+      // Song time runs at half the pace of the clock: a quarter of a second is an eighth of one in the song.
+      expect(countedIn([0.125, 0.125, 0.125, 0.125], { speed: 0.5 }).ownSoundHeard()).toBe(true)
+      expect(countedIn([0.4, 0.4, 0.4, 0.4], { speed: 0.5 }).ownSoundHeard()).toBe(false)
+      expect(countedIn([0.4, 0.4, 0.4, 0.4]).ownSoundHeard()).toBe(true)
+    })
+
+    it('does not lean on the sound-delay setting: the same speaker is heard with the setting anywhere', () => {
+      for (const setting of [0, 0.06, 0.25, 0.4]) {
+        const t = trackerFor(ONE)
+        // The player arms the tracker at the start less the setting, and takes the setting off every frame's time.
+        t.seek(0 - setting)
+        const sounds = CLICKS.map((c) => burst(c + 0.25))
+        for (let k = Math.round(-4.3 / HOP); k * HOP < 3; k++) {
+          const wall = k * HOP
+          t.frame(frameAt(sounds, wall - CENTRE, wall), wall - setting, SETTINGS)
+          t.advance(wall - setting)
+        }
+        t.advance(Number.POSITIVE_INFINITY)
+        expect(t.ownSoundHeard(), `setting ${setting}`).toBe(true)
+      }
+    })
+
+    it('only the count-in is listened to for clicks: the same bursts once the run has begun are whatever the singer does', () => {
+      const t = sing(trackerFor([[5, 1, 60]]), [0, 1, 2, 3].map((b) => burst(b + 0.25)), 7)
+      expect(t.ownSoundHeard()).toBe(false)
+    })
+
+    it('the clicks are a beat of the chart apart: the same bursts are a speaker at the tempo they were played at, and nothing at another', () => {
+      // 100 beats a minute: the clicks on -2.4, -1.8, -1.2 and -0.6, heard from 0.15 s before the first.
+      const quick = [-2.4, -1.8, -1.2, -0.6].map((c) => burst(c + 0.25))
+      expect(sing(trackerFor(ONE, { bpm: 100 }), quick, 3, { from: -2.55 }).ownSoundHeard()).toBe(true)
+      // The bursts of a count-in at 60, against the beat lines of 100: 0.25, 0.05 and 0.45 s after them.
+      const slow = [-3, -2, -1].map((c) => burst(c + 0.25))
+      expect(sing(trackerFor(ONE, { bpm: 100 }), slow, 3, { from: -3.15 }).ownSoundHeard()).toBe(false)
+      expect(sing(trackerFor(ONE), slow, 3, { from: -3.15 }).ownSoundHeard()).toBe(true)
+    })
+
+    it('a microphone that came in after the first click still tells, by the three clicks it heard; two are not enough', () => {
+      // Listening from half a beat after the first click: its echo is gone, the other three came back.
+      const heard = [-3, -2, -1].map((c) => burst(c + 0.25))
+      expect(sing(trackerFor(ONE), heard, 3, { from: -3.5 }).ownSoundHeard()).toBe(true)
+      // From after the second click there are two, and two lags are not a steady one.
+      expect(sing(trackerFor(ONE), heard.slice(1), 3, { from: -2.5 }).ownSoundHeard()).toBe(false)
+    })
+
+    it('counts on the count-in the player plays: a click a beat at the chart\'s tempo, the run a beat after the last', () => {
+      // The tracker is not told when the clicks were played. It takes them to be on the beat lines before
+      // the start, which is true for as long as Player.tsx counts in the way these lines say. If this
+      // fails the count-in was changed: `clicksHeard` in voiceTracker.ts (and `countIn` in
+      // voice.bleed.sim.test.ts) has to follow, or a late speaker goes unnoticed and no other test says so.
+      const player = readFileSync(new URL('../Player.tsx', import.meta.url), 'utf8').replace(/\s+/g, ' ')
+      // One click a beat, at the tempo `chartBpm` gives the tracker.
+      expect(player).toContain('const bpm = p.chart.tempos[0]?.bpm ?? 120')
+      expect(player).toContain('const interval = 60 / bpm / p.speed')
+      expect(player).toContain('playClick(ctx, gain, t0 + i * interval,')
+      // The run starts one beat after the last click, and the tracker is armed at that start less the sound delay ...
+      expect(player).toContain('songStartRef.current = { ctx: t0 + beats * interval, song: loopStart }')
+      expect(player).toContain('tracker.seek(songTime - lagRef.current())')
+      // ... on the timeline the frames of the count-in are given.
+      expect(player).toContain('songTime = pre.song + (frame.time - pre.ctx) * propsRef.current.speed - lagRef.current()')
+    })
+
+    it('a new run starts with a clean slate here too', () => {
+      const t = countedIn([0.25, 0.25, 0.25, 0.25])
       t.reset()
       expect(t.ownSoundHeard()).toBe(false)
     })
@@ -812,8 +1194,8 @@ describe('the result of a run', () => {
     expect(r.coverage).toBeCloseTo(8 / 9)
     // Bars of two seconds: the first two notes in bar 1, the next four in bar 2, the last three in bar 3; the miss is in bar 2.
     expect(r.perBar).toEqual([1, 0.75, 1])
-    // The top note was not heard: the sign that the key sits too high.
-    expect(r.voice).toMatchObject({ topMissed: 1 })
+    // The top note was not heard, which says nothing about the key: only a top note sung under itself does.
+    expect(r.voice).toMatchObject({ topMissed: 0, topTotal: 3, restTotal: 6, restMissed: 0 })
     expect(Math.abs(r.voice!.medianCents!)).toBeLessThan(1)
   })
 
@@ -846,8 +1228,9 @@ describe('the result of a run', () => {
     const flat = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec) => ({ ...plain(spec), midi: spec[2] - 0.3 })), 7)
     expect(result(flat).voice!.medianCents).toBeCloseTo(-30, 0)
     const silent = sing(trackerFor(NINE, { bpm: 120 }), [], 7)
-    // Three of the nine notes lie in the top three semitones, and none of them was heard.
-    expect(result(silent).voice).toEqual({ medianCents: null, topMissed: 3 })
+    // Three of the nine notes lie in the top three semitones. None was heard, and that is not "missed low":
+    // a run nobody sang, or the phone did not hear, never reads as a key that sits too high.
+    expect(result(silent).voice).toEqual({ medianCents: null, topMissed: 0, topTotal: 3, restTotal: 6, restMissed: 6 })
     expect(result(silent).coverage).toBe(0)
     expect(runVerdict(silent.summary(), result(silent))).toBe('unscored')
   })
@@ -857,10 +1240,71 @@ describe('the result of a run', () => {
     expect(result(top(-90)).voice!.topMissed).toBe(1)
     expect(result(top(90)).voice!.topMissed).toBe(0)
     // The two notes next to the top (5 semitones above home, 2 under the top) are in the top three semitones as well.
-    const nearTop = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i === 3 || i === 5 ? null : plain(spec))), 7)
+    const nearTop = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i === 3 || i === 5 ? { ...plain(spec), midi: spec[2] - 0.9 } : plain(spec))), 7)
     expect(result(nearTop).voice!.topMissed).toBe(2)
-    const bottom = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i === 0 ? null : plain(spec))), 7)
+    const bottom = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i === 0 ? { ...plain(spec), midi: spec[2] - 0.9 } : plain(spec))), 7)
     expect(result(bottom).voice!.topMissed).toBe(0)
+  })
+
+  it('a top note that was not heard, or was sung around the note without staying on it, is not "missed low"', () => {
+    // Left out: the tip for it is "we could not hear you", and moving the key down would answer a question nobody asked.
+    const leftOut = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i >= 3 && i <= 5 ? null : plain(spec))), 7)
+    expect(leftOut.summary().misses).toBe(3)
+    expect(result(leftOut).voice).toMatchObject({ topMissed: 0, topTotal: 3 })
+    // On the note for a moment only.
+    const brief = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i === 4 ? { from: spec[0] + 0.15, to: spec[0] + 0.3, midi: spec[2] } : plain(spec))), 7)
+    expect(brief.progressOf(4)).toMatchObject({ status: 'miss', reason: 'unsteady' })
+    expect(result(brief).voice!.topMissed).toBe(0)
+  })
+
+  it('says beside it how many notes lie at the top and under it, and how many under it were missed: the rule needs the rest of the tune to compare with', () => {
+    const flat = (spec: NoteSpec): Sound => ({ ...plain(spec), midi: spec[2] - 0.9 })
+    // Sung well: nothing missed anywhere.
+    expect(result(sing(trackerFor(NINE, { bpm: 120 }), sungAs(plain), 7)).voice).toMatchObject({ topMissed: 0, topTotal: 3, restTotal: 6, restMissed: 0 })
+    // The top alone under the notes: this is the run that sat high.
+    const high = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i >= 3 && i <= 5 ? flat(spec) : plain(spec))), 7)
+    expect(result(high).voice).toMatchObject({ topMissed: 3, topTotal: 3, restTotal: 6, restMissed: 0 })
+    // Flat on every note: the top is missed low, and so is everything else. The numbers say so.
+    const everywhere = sing(trackerFor(NINE, { bpm: 120 }), sungAs(flat), 7)
+    expect(result(everywhere).voice).toMatchObject({ topMissed: 3, topTotal: 3, restTotal: 6, restMissed: 6 })
+    // A miss under the top counts whatever its reason: sung over the note, or not heard.
+    const mixed = sing(trackerFor(NINE, { bpm: 120 }), sungAs((spec, i) => (i === 0 ? { ...plain(spec), midi: spec[2] + 0.9 } : i === 8 ? null : plain(spec))), 7)
+    expect(result(mixed).voice).toMatchObject({ topMissed: 0, restTotal: 6, restMissed: 2 })
+  })
+
+  it('a tune no wider than the top zone has no rest to compare with, and says so', () => {
+    // Three notes a tone apart: all of it lies in the top three semitones.
+    const narrow: NoteSpec[] = [60, 62, 60, 62].map((midi, i) => [1 + i, 1, midi] as NoteSpec)
+    const t = sing(trackerFor(narrow), narrow.map(([time, duration, midi]) => ({ from: time, to: time + duration, midi: midi - 0.9 })), 7)
+    expect(result(t).voice).toMatchObject({ topMissed: 4, topTotal: 4, restTotal: 0, restMissed: 0 })
+  })
+
+  it('counts what was settled, over every pass, and nothing of a run that was not scored', () => {
+    const unscored = trackerFor(NINE, { bpm: 120 })
+    unscored.seek(0)
+    unscored.markUnscored()
+    unscored.advance(Number.POSITIVE_INFINITY)
+    expect(result(unscored).voice).toEqual({ medianCents: null, topMissed: 0, topTotal: 0, restTotal: 0, restMissed: 0 })
+    // Two passes over the first four notes (60, 62, 64, 65: one of them at the top), sung the first time only.
+    const t = trackerFor(NINE, { bpm: 120 })
+    t.seek(1)
+    t.setRange(1, 3)
+    listen(t, sungAs(plain), 3, { from: 0.5 })
+    t.nextPass()
+    for (let k = Math.round(1 / HOP); k * HOP < 3.5; k++) {
+      t.frame({ freq: 0, clarity: 0, rms: 0.001, time: 2 + k * HOP }, k * HOP, SETTINGS)
+      t.advance(k * HOP)
+    }
+    t.advance(Number.POSITIVE_INFINITY)
+    expect(t.summary()).toMatchObject({ total: 8, misses: 4 })
+    expect(result(t).voice).toMatchObject({ topMissed: 0, topTotal: 2, restTotal: 6, restMissed: 3 })
+  })
+
+  it('a top note left an octave under where the turn puts it came out low', () => {
+    // Home, the octave above, home, with home held throughout: the top was not reached.
+    const jump: NoteSpec[] = [[1, 1, 48], [2, 1, 60], [3, 2, 48]]
+    const t = sing(trackerFor(jump), [{ from: 1, to: 5, midi: 48 }], 8)
+    expect(result(t).voice).toMatchObject({ topMissed: 1, topTotal: 1, restTotal: 2, restMissed: 0 })
   })
 
   it('says why a note was missed, for the tip on the result card', () => {

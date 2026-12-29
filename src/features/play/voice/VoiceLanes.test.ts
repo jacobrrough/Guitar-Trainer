@@ -262,6 +262,33 @@ describe('pitch lanes: the octave the dot is drawn in', () => {
     expect(SAME_OCTAVE_REACH).toBeLessThan(11)
   })
 
+  it('stays the same when the note itself moves an octave and the voice has stayed where it was', () => {
+    // Home was sung where it is written and the note is now the octave above it. A voice still on home
+    // is an octave under the bar, and is drawn there: brought up onto the bar, the dot would show a
+    // jump that was not sung (and that is not counted either).
+    expect(octaveShift(48, 60, 0, 48)).toBe(0)
+    expect(octaveShift(47.6, 60, 0, 48)).toBe(0)
+    // Not told where the note came from, it gives the old answer.
+    expect(octaveShift(48, 60, 0)).toBe(1)
+    expect(octaveShift(48, 60, 0, null)).toBe(1)
+    // The same for a voice an octave under the lanes: drawn on home, it stays on home.
+    expect(octaveShift(36, 60, 1, 48)).toBe(1)
+    // And down: still on the upper note when the note has come back down an octave.
+    expect(octaveShift(60, 48, 0, 60)).toBe(0)
+    // A voice that does make the jump is by the new note and keeps its octave as ever.
+    expect(octaveShift(60, 60, 0, 48)).toBe(0)
+    expect(octaveShift(48, 60, 1, 48)).toBe(1)
+  })
+
+  it('...and only then: after any other jump, and for a voice that is nowhere near the note before, the nearest octave as before', () => {
+    // The note went up a fifth: a voice an octave under it has taken it down an octave, and belongs on the bar.
+    expect(octaveShift(55, 67, 0, 60)).toBe(1)
+    // The note went up an octave, and the voice went down one instead: it has changed octave.
+    expect(octaveShift(36, 60, 0, 48)).toBe(2)
+    // Two octaves count as octaves too.
+    expect(octaveShift(48, 72, 0, 48)).toBe(0)
+  })
+
   it('is settled once chosen: asked again with its own answer, it gives the same', () => {
     for (const [midi, near] of [
       [60, 67],
@@ -285,6 +312,12 @@ describe('pitch lanes: the octave the dot is drawn in', () => {
     expect(foldIntoWindow(60, win, 67)).toBe(win.top)
     // Nine under the note and off the bottom of the lanes: at the edge, on the side the voice is on.
     expect(foldIntoWindow(51, win, 60, 0)).toBe(win.bottom)
+  })
+
+  it('places a voice that stayed behind at an octave jump where it is, an octave from the bar', () => {
+    const win = pitchWindow(voiceOf({ low: 48, high: 60 }))
+    expect(foldIntoWindow(48, win, 60, 0, 48)).toBe(48)
+    expect(foldIntoWindow(48, win, 60, 0)).toBe(60)
   })
 })
 
@@ -797,6 +830,76 @@ describe('pitch lanes: drawing', () => {
     // And a rest in the singing changes nothing about the octave the voice is in.
     expect(dot.at(5.5, null)).toBeNull()
     expect(dot.at(5.6, 55)).toBeCloseTo(67, 6)
+  })
+
+  /** Home for a beat, the octave above for a beat, home again: the last step of "Bigger jumps". */
+  function octaveChart(): Chart {
+    const chart = echoChart({ low: 60, high: 72, cues: [] })
+    chart.notes = [note(0, 4, 1, 60, '1'), note(1, 5, 1, 72, '8'), note(2, 6, 2, 60, '1')]
+    return chart
+  }
+
+  it('leaves the dot of a voice that holds home through an octave jump on home: the jump that was not sung is not drawn', () => {
+    const dot = dotFollower(octaveChart())
+    expect(dot.at(4.5, 60)).toBeCloseTo(60, 6)
+    // The bar of the octave is on the line and the voice has not moved: an octave under the bar, for as long as it stays.
+    expect(dot.at(5.1, 60)).toBeCloseTo(60, 6)
+    expect(dot.at(5.5, 60)).toBeCloseTo(60, 6)
+    expect(dot.at(5.9, 60.2)).toBeCloseTo(60.2, 6)
+    expect(dot.at(6.5, 60)).toBeCloseTo(60, 6)
+    // The same held note an octave under the lanes sits on the home bar throughout.
+    const low = dotFollower(octaveChart())
+    expect(low.at(4.5, 48)).toBeCloseTo(60, 6)
+    expect(low.at(5.5, 48)).toBeCloseTo(60, 6)
+    expect(low.at(6.5, 48)).toBeCloseTo(60, 6)
+  })
+
+  it('follows a voice that does jump the octave, up and back, a moment behind the bars as a voice is', () => {
+    const dot = dotFollower(octaveChart())
+    expect(dot.at(4.5, 60)).toBeCloseTo(60, 6)
+    expect(dot.at(5.1, 60)).toBeCloseTo(60, 6)
+    expect(dot.at(5.3, 72)).toBeCloseTo(72, 6)
+    // Home is due again and the upper note is still what is heard: the dot is still up there.
+    expect(dot.at(6.1, 72)).toBeCloseTo(72, 6)
+    expect(dot.at(6.3, 60)).toBeCloseTo(60, 6)
+    // A voice an octave under the lanes makes the same picture.
+    const low = dotFollower(octaveChart())
+    expect(low.at(4.5, 48)).toBeCloseTo(60, 6)
+    expect(low.at(5.3, 60)).toBeCloseTo(72, 6)
+    expect(low.at(6.1, 60)).toBeCloseTo(72, 6)
+    expect(low.at(6.3, 48)).toBeCloseTo(60, 6)
+  })
+
+  it('holds the dot back only within a turn, as the scorer does: after a breath that starts a new line the octave is free, and the dot is on the bar that fills', () => {
+    // Home ends a line, and the next line begins on the octave above it, a beat later. A voice that
+    // comes in on home again is counted (a new turn starts free in any octave), so its dot is on the bar.
+    const lines = echoChart({ low: 60, high: 72, cues: [], lineStarts: [4, 6] })
+    lines.notes = [note(0, 4, 1, 60, '1'), note(1, 6, 1, 72, '8')]
+    const dot = dotFollower(lines)
+    expect(dot.at(4.5, 60)).toBeCloseTo(60, 6)
+    expect(dot.at(6.2, 60)).toBeCloseTo(72, 6)
+    expect(dot.at(6.6, 60.3)).toBeCloseTo(72.3, 6)
+    // The same two notes in one line: the jump is asked, and the dot stays where the voice is.
+    const line = echoChart({ low: 60, high: 72, cues: [], lineStarts: [4] })
+    line.notes = [note(0, 4, 1, 60, '1'), note(1, 6, 1, 72, '8')]
+    const held = dotFollower(line)
+    expect(held.at(4.5, 60)).toBeCloseTo(60, 6)
+    expect(held.at(6.2, 60)).toBeCloseTo(60, 6)
+  })
+
+  it('...and after the app has sung in between: the answer to a call is a new turn', () => {
+    // Home, then the app sings the octave above, then that octave is to be sung.
+    const called = echoChart({ low: 60, high: 72, cues: [cue(5.5, 1, 72, '8')], lineStarts: [4] })
+    called.notes = [note(0, 4, 1, 60, '1'), note(1, 8, 1, 72, '8')]
+    const dot = dotFollower(called)
+    expect(dot.at(4.5, 60)).toBeCloseTo(60, 6)
+    // Drawn frame by frame, so the call has been the note the dot is drawn by on the way.
+    expect(dot.at(5.8, 60)).toBeCloseTo(72, 6)
+    expect(dot.at(8.2, 60)).toBeCloseTo(72, 6)
+    // Also when no frame was drawn while the call sounded (a page in the background): the call still lies between the two.
+    const skipped = dotFollower(called)
+    expect(skipped.at(4.5, 60)).toBeCloseTo(60, 6)
+    expect(skipped.at(8.2, 60)).toBeCloseTo(72, 6)
   })
 
   it('finds the octave afresh when the song starts again', () => {

@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import { PLAIN_STAGE_NAMES } from '../../training/constants'
 import { skillById } from '../../training/instruments'
+import { newSkillState } from '../../training/learner'
+import { bandMilestone } from '../../training/milestones'
+import { VOICE_PLANNER_COPY, sungLevel } from '../../training/planner'
 import { SKILLS_BY_ID } from '../../training/skills'
 import type { Attempt, Block, ExerciseBlock, Recommendation, SessionRecord, SkillDef, SongBlock } from '../../training/types'
 import { VOICE_SKILLS } from '../../training/voiceSkills'
+import { VOICE_LEVELS } from '../../songs/vocal'
+import { levelRows } from '../sing/singPage'
 import { SUNG_BLOCK, VOICE_DAY, todayCopy } from './copy'
 import {
   MINUTE_OPTIONS,
@@ -452,5 +458,63 @@ describe('edges of what a singer is shown on the plan', () => {
     const open = sung('voice.pitch.hold', { id: 'voice-2026-11-23-4-review', kind: 'review' })
     expect(adviceAction(rec({ type: 'practice', skillId: 'voice.pitch.hold' }), 'voice', [done])).toBeNull()
     expect(adviceAction(rec({ type: 'practice', skillId: 'voice.pitch.hold' }), 'voice', [sungSong(), done, open])).toEqual({ label: 'Go to block', to: '/today/block/voice-2026-11-23-4-review' })
+  })
+})
+
+describe('one thing under one name', () => {
+  const BANDS = ['new', 'learning', 'developing', 'solid', 'mastered']
+
+  it('names the five stages of a skill in plain words, each stage by a name no other stage has', () => {
+    // The skill map and the result card of a block both take the name from here. "Solid" is the third
+    // stage and "Strong" the fourth: a milestone that called the fourth one "Solid" would put one word
+    // on two stages of the same Progress page.
+    expect(BANDS.map(simpleBandLabel)).toEqual(['New', 'Learning', 'Solid', 'Strong', 'Mastered'])
+    expect(new Set(BANDS.map(simpleBandLabel)).size).toBe(BANDS.length)
+    // A band this table does not know is shown by its own name, never as a blank.
+    expect(simpleBandLabel('expert')).toBe('Expert')
+    // There is one table, kept by the training layer: this function has no names of its own.
+    for (const [band, name] of Object.entries(PLAIN_STAGE_NAMES)) expect(simpleBandLabel(band), band).toBe(name)
+  })
+
+  it('names the stage on the map and the result card as a singer’s milestone names it', () => {
+    const skill = skillById('voice.pitch.steps')!
+    const NOW = 1_700_000_000_000
+    // Practised a moment ago, so the rating is read as it stands.
+    const state = (rating: number) => ({ ...newSkillState(skill.id, rating, NOW), lastPracticedAt: NOW })
+    // Up into each stage in turn: the milestone's title and its sentence use the word the map shows.
+    for (const [from, to, band] of [[10, 25, 'learning'], [40, 55, 'developing'], [70, 80, 'solid'], [85, 95, 'mastered']] as const) {
+      const milestone = bandMilestone(skill, state(from), state(to), NOW, 'voice')
+      expect(milestone, band).not.toBeNull()
+      expect(milestone!.title, band).toBe(`${skill.name}: ${simpleBandLabel(band)}`)
+      expect(milestone!.detail, band).toContain(simpleBandLabel(band).toLowerCase())
+    }
+  })
+
+  it('names the level of a song to sing as the song page does, for every level, and never by its number', () => {
+    // The plan's reason for a song speaks of its level too. Title, reason and song page are about the
+    // same level only when all three use the name the level list gives it.
+    const page = levelRows({})
+    VOICE_LEVELS.forEach((level, index) => {
+      const title = blockTitle(sungSong({ level: index }), 'Hot Cross Buns')
+      expect(title, level.name).toBe(`Hot Cross Buns · ${level.name}`)
+      expect(page[index].name, level.name).toBe(level.name)
+      expect(title, level.name).not.toMatch(/level \d/i)
+    })
+    expect(new Set(VOICE_LEVELS.map((l) => l.name)).size).toBe(VOICE_LEVELS.length)
+  })
+
+  it('titles a song block with the very name the plan’s reason for it uses', () => {
+    // "You sang "Echo two lines" well, so next comes "Whole tune"" over a block titled "… · Whole tune":
+    // the reason counts levels as the learner does, from 1, and names them in quotes.
+    VOICE_LEVELS.forEach((level, index) => {
+      expect(sungLevel(index + 1), level.name).toBe(`"${level.name}"`)
+      expect(blockTitle(sungSong({ level: index }), 'Hot Cross Buns'), level.name).toBe(`Hot Cross Buns · ${level.name}`)
+    })
+    const reason = VOICE_PLANNER_COPY.song.movedUp(2)
+    expect(reason).toContain(`"${VOICE_LEVELS[1].name}"`)
+    expect(reason).toContain(`"${VOICE_LEVELS[2].name}"`)
+    expect(blockTitle(sungSong({ level: 2 }), 'Hot Cross Buns')).toBe(`Hot Cross Buns · ${VOICE_LEVELS[2].name}`)
+    // No number for a level in either: "level 2" beside "Whole tune" was one thing under two names.
+    expect(reason).not.toMatch(/level \d/i)
   })
 })

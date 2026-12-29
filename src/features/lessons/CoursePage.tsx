@@ -11,7 +11,7 @@ import { builtInSong, builtInSongRecord } from '../../songs'
 import { vocalSongRecord } from '../../songs/vocal/install'
 import { activeInstrument, courseFor } from '../../training/instruments'
 import { useProfile } from '../../training/useTraining'
-import { singPath } from '../sing/singPage'
+import { SING_COPY, singPath } from '../sing/singPage'
 import { resumeNote } from '../today/courseEntry'
 import { COMES_LATER, courseCopy, courseGate, courseSummary, lessonStatus, ownProfile, songsToSing } from './lessonUtils'
 
@@ -164,6 +164,10 @@ export function CoursePage() {
               ))}
             </ul>
             <p className="mt-2 text-sm text-muted">{COMES_LATER.why(later.length)}</p>
+            {/* The line names the My voice page as the way to these songs, so the way is one tap from here. */}
+            <Link to="/range" className="mt-1 inline-block text-sm text-accent underline" data-testid="songs-later-my-voice">
+              {SING_COPY.myVoice}
+            </Link>
           </div>
         )}
         {error && <p className="mt-2 text-sm text-red-300">{error}</p>}

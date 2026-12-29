@@ -1,17 +1,38 @@
 import 'fake-indexeddb/auto'
+import { liveQuery } from 'dexie'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { db } from '../../db/db'
+import { db, type SongRecord } from '../../db/db'
 import { defaultRange } from '../../music/keys'
+import { BUILT_IN_SONGS } from '../../songs'
 import { VOCAL_SONGS } from '../../songs/vocal'
-import { exportTrainingData, loadProfile, saveProfile } from '../../training/store'
-import type { Profile } from '../../training/types'
+import { getOrCreateTodaySession, recordSongPlay, startFirstSteps } from '../../training/coach'
+import { exportTrainingData, importTrainingData, loadLearnerModel, loadProfile, peekProfile, resetTrainingData, saveProfile } from '../../training/store'
+import type { AttemptResult, Profile } from '../../training/types'
 import { saveVoiceRange } from '../../training/voiceProfile'
 import { CalibrationDialog } from './CalibrationDialog'
 import { calibrationAdvice } from './calibration'
-import { SINGING_CARD, deviceHoldsSinging, exportFileName, formatError, holdsSinging, importStatusText, pickBackup, restoreBackup, syncWords, wantsSongsToSing, type RestoreSteps } from './dataSection'
+import {
+  SINGING_CARD,
+  SONGS_NOT_READY,
+  SOUND_CARD,
+  deviceHoldsSinging,
+  exportFileName,
+  formatError,
+  holdsSinging,
+  importStatusText,
+  pickBackup,
+  resetAndSay,
+  restoreAndSay,
+  restoreBackup,
+  syncWords,
+  wantsSongsToSing,
+  type RestoreSteps,
+} from './dataSection'
+import { IMPORT_DONE_FOR_SET_UP } from './importConfirm'
+import { SET_UP_NOTICE_MS, clearSetUpNotice, setUpDoor, setUpNotice, takeSetUpNotice } from '../onboarding/wizardState'
 import { SettingsPage } from './SettingsPage'
 
 /**
@@ -20,6 +41,27 @@ import { SettingsPage } from './SettingsPage'
  */
 const side = vi.hoisted(() => ({ on: false }))
 vi.mock('../../app/features', () => ({ VOICE_RELEASED: false, voiceEnabled: () => side.on }))
+
+/**
+ * Installing the guitar's starter songs renders each of them, which takes seconds. A restore needs
+ * their rows and their bundled ids, not their sound: here each is written as a light row, one numbered
+ * row a song, in the order the app installs them.
+ */
+vi.mock('../../songs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../songs')>()
+  const { db: database } = await import('../../db/db')
+  return {
+    ...real,
+    installBuiltInSongs: async () => {
+      const have = new Set((await database.songs.orderBy('builtinId').uniqueKeys()).map(String))
+      for (const song of real.BUILT_IN_SONGS) {
+        if (have.has(song.id)) continue
+        const row = { title: song.title, artist: song.artist, audioType: 'audio/wav', audioName: `${song.id}.wav`, duration: song.chart.duration, chart: song.chart, source: 'builtin', bpm: song.bpm, builtinId: song.id, createdAt: 1, updatedAt: 1, bestScores: {}, lastLevel: null, lastSpeed: 1, playCount: 0 }
+        await database.songs.add(row as never)
+      }
+    },
+  }
+})
 
 describe('dataSection helpers', () => {
   it('builds a dated export file name', () => {
@@ -240,6 +282,42 @@ describe('songs to sing after an import', () => {
     expect(await restoreBackup('FILE', run.steps)).toEqual({ attempts: 12, skills: 3 })
   })
 
+  it('the songs the file names are written first, so that every row of the import finds its song', async () => {
+    const run = steps()
+    run.steps.songsFirst = async (json) => void run.log.push(`songs for ${json}`)
+    expect(await restoreBackup('FILE', run.steps)).toEqual({ attempts: 12, skills: 3 })
+    expect(run.log).toEqual(['songs for FILE', 'import FILE', 'ask', 'install'])
+  })
+
+  it('when those songs cannot be written nothing is replaced, and the learner is told so in plain words', async () => {
+    const run = steps()
+    run.steps.songsFirst = async () => {
+      throw new Error('QuotaExceededError: the render worker gave up')
+    }
+    await expect(restoreBackup('FILE', run.steps)).rejects.toThrow(SONGS_NOT_READY)
+    expect(run.log).toEqual([])
+    expect(SONGS_NOT_READY).toMatch(/nothing was changed/)
+    expect(SONGS_NOT_READY).toMatch(/try again/i)
+    expect(SONGS_NOT_READY).not.toMatch(/wrong|fail|error/i)
+  })
+
+  it('says that the data is in the moment it is, before the songs are seen to', async () => {
+    const run = steps()
+    const counts = await restoreBackup('FILE', run.steps, (imported) => void run.log.push(`in: ${imported.attempts}`))
+    expect(counts).toEqual({ attempts: 12, skills: 3 })
+    expect(run.log).toEqual(['import FILE', 'in: 12', 'ask', 'install'])
+  })
+
+  it('says nothing of the kind for a file that was refused', async () => {
+    const run = steps({
+      importData: async () => {
+        throw new Error('Unsupported training data version')
+      },
+    })
+    await expect(restoreBackup('FILE', run.steps, () => void run.log.push('in'))).rejects.toThrow()
+    expect(run.log).toEqual([])
+  })
+
   describe('on a real device', () => {
     const singer = (extra: Partial<Profile> = {}) => ({ ...SET_UP, ...extra })
     const sungRows = async () => (await db.songs.toArray()).filter((s) => s.instrument === 'voice')
@@ -286,6 +364,420 @@ describe('songs to sing after an import', () => {
       await restoreBackup(guitarOnly)
       expect((await loadProfile('voice')).experience).toBe('new')
       expect(await sungRows()).toHaveLength(VOCAL_SONGS.length)
+    })
+  })
+})
+
+/**
+ * Song progress names a song by the number of its row, and a backup holds no songs. On another phone
+ * the same song has another number: the restore writes the bundled songs the file names first, and the
+ * import then reads every song number of the file on this device. These are the cases a review ran
+ * against the app as it was, where sung progress on Hot Cross Buns ended up on Ode to Joy.
+ */
+describe('a backup put in on another phone', () => {
+  const SETTINGS = { calibratedAt: 1 }
+  const GUITAR_SET_UP = { experience: 'new', handedness: 'right', guitarType: 'acoustic', dailyMinutes: 10 } as const
+  const SINGER_SET_UP = { experience: 'played', dailyMinutes: 10, goalSongId: 'sing-ode-to-joy' } as const
+  const T0 = 1_700_000_000_000
+  const clean = (over: Partial<AttemptResult> = {}): AttemptResult => ({ perfects: 20, goods: 0, misses: 0, total: 20, timingMedianMs: 5, timingStdevMs: 10, coverage: 1, durationSec: 30, playedTempo: 80, targetTempo: 80, speed: 1, ...over })
+  const sungClean = () => clean({ voice: { medianCents: 3, topMissed: 0 } })
+  const byBuiltin = async (id: string): Promise<SongRecord> => (await db.songs.where('builtinId').equals(id).first())!
+  let made = 100
+
+  async function wipe(): Promise<void> {
+    await db.delete()
+    await db.open()
+  }
+
+  /** A song the learner brought themselves: a row with a chart and no bundled id. Resolves to its number. */
+  async function ownSong(title: string): Promise<number> {
+    const chart = BUILT_IN_SONGS[0].chart
+    const row = { title, artist: 'me', audioType: 'audio/wav', audioName: `${title}.wav`, duration: chart.duration, chart, source: 'midi', bpm: 90, createdAt: ++made, updatedAt: 2, bestScores: {}, lastLevel: null, lastSpeed: 1, playCount: 0 }
+    return (await db.songs.add(row as never)) as number
+  }
+
+  /** Each song item by the song its number names on this device now: `name [side]` to the levels held. */
+  async function progress(): Promise<Record<string, string[]>> {
+    const out: Record<string, string[]> = {}
+    for (const item of await db.songItems.toArray()) {
+      const row = await db.songs.get(item.songId)
+      const name = row ? `${row.builtinId ?? row.title} [${row.instrument ?? 'guitar'}]` : 'no song'
+      ;(out[name] ??= []).push(`level ${item.level} held by ${item.instrument ?? 'guitar'}`)
+    }
+    return out
+  }
+
+  /**
+   * The old phone, through the app's own set-up: the guitar first (the starter songs), a run of Ode to
+   * Joy, `own` songs of the learner's own, then the singing set-up and two songs sung.
+   */
+  async function oldPhone(own: number): Promise<{ json: string; earned: Record<string, string[]> }> {
+    await wipe()
+    await startFirstSteps(GUITAR_SET_UP, T0)
+    await recordSongPlay(await byBuiltin('ode-to-joy'), 1, clean(), SETTINGS, T0 + 1000)
+    for (let i = 0; i < own; i++) await ownSong(`My song ${i + 1}`)
+    await saveVoiceRange({ low: 48, high: 60, easy: 52, source: 'measured', at: 1 })
+    await startFirstSteps(SINGER_SET_UP, T0 + 2000, 'voice')
+    await recordSongPlay(await byBuiltin('sing-hot-cross-buns'), 2, sungClean(), SETTINGS, T0 + 3000)
+    await recordSongPlay(await byBuiltin('sing-mary-lamb'), 0, sungClean(), SETTINGS, T0 + 4000)
+    return { json: await exportTrainingData(), earned: await progress() }
+  }
+
+  const EARNED = {
+    'ode-to-joy [guitar]': ['level 1 held by guitar'],
+    'sing-hot-cross-buns [voice]': ['level 2 held by voice'],
+    'sing-mary-lamb [voice]': ['level 0 held by voice'],
+  }
+
+  beforeEach(wipe)
+
+  it('two songs of their own on the old phone, the guitar set-up first on the new one: every song keeps its own progress', async () => {
+    const { json, earned } = await oldPhone(2)
+    expect(earned).toEqual(EARNED)
+    const thereBuns = (await byBuiltin('sing-hot-cross-buns')).id
+    await wipe()
+    await startFirstSteps(GUITAR_SET_UP)
+    voiceSideOn()
+    await restoreBackup(json)
+    // The songs to sing sit two rows further up here than they did there.
+    expect((await byBuiltin('sing-hot-cross-buns')).id).toBe(thereBuns - 2)
+    expect(await progress()).toEqual(EARNED)
+    // Milestones and runs name the songs of this device as well.
+    const songIds = new Set([(await byBuiltin('ode-to-joy')).id, (await byBuiltin('sing-hot-cross-buns')).id, (await byBuiltin('sing-mary-lamb')).id])
+    for (const run of (await db.attempts.toArray()).filter((a) => a.kind === 'song')) expect(songIds.has(run.songId!)).toBe(true)
+    for (const m of (await db.milestones.toArray()).filter((x) => x.type === 'song')) {
+      expect(songIds.has(m.songId!)).toBe(true)
+      expect(m.key).toBe(`song:${m.songId}:${m.value}`)
+    }
+    // The singer is set up and the switch is on, so the whole library of songs to sing is there.
+    expect((await db.songs.toArray()).filter((r) => r.instrument === 'voice')).toHaveLength(VOCAL_SONGS.length)
+  })
+
+  it('the import first, on an empty phone: the starter songs are written before it, then the songs that were sung', async () => {
+    const { json } = await oldPhone(0)
+    await wipe()
+    voiceSideOn()
+    await restoreBackup(json)
+    const rows = await db.songs.toArray()
+    // The guitar's songs first, as the guitar set-up would have written them.
+    expect(rows.slice(0, BUILT_IN_SONGS.length).map((r) => r.builtinId)).toEqual(BUILT_IN_SONGS.map((song) => song.id))
+    expect(await progress()).toEqual(EARNED)
+    expect(Object.keys((await loadLearnerModel()).songItems)).toEqual([`${(await byBuiltin('ode-to-joy')).id}:1`])
+    expect(Object.keys((await loadLearnerModel('voice')).songItems)).toHaveLength(2)
+  })
+
+  it('a guitar learner moving phones, the import first: progress stays with the starter song, and nothing of singing is written', async () => {
+    await startFirstSteps(GUITAR_SET_UP, T0)
+    await recordSongPlay(await byBuiltin('ode-to-joy'), 1, clean(), SETTINGS, T0 + 1000)
+    await recordSongPlay(await byBuiltin('twinkle-twinkle'), 0, clean(), SETTINGS, T0 + 2000)
+    const json = await exportTrainingData()
+    await wipe()
+    // A song of their own came first on the new phone, so every starter song sits one row further down.
+    await ownSong('Brought along')
+    voiceSideOn()
+    await restoreBackup(json)
+    expect(await progress()).toEqual({ 'ode-to-joy [guitar]': ['level 1 held by guitar'], 'twinkle-twinkle [guitar]': ['level 0 held by guitar'] })
+    expect((await db.songs.toArray()).filter((r) => r.instrument === 'voice')).toEqual([])
+    expect(await db.profile.get(2)).toBeUndefined()
+  })
+
+  it("guitar progress on a song of the learner's own does not land on the song to sing that holds its number here", async () => {
+    await startFirstSteps(GUITAR_SET_UP, T0)
+    const mine = await ownSong('My song')
+    await recordSongPlay((await db.songs.get(mine))!, 1, clean(), SETTINGS, T0 + 500)
+    await saveVoiceRange({ low: 48, high: 60, easy: 52, source: 'measured', at: 1 })
+    await startFirstSteps(SINGER_SET_UP, T0 + 2000, 'voice')
+    await recordSongPlay(await byBuiltin('sing-hot-cross-buns'), 1, sungClean(), SETTINGS, T0 + 3000)
+    const json = await exportTrainingData()
+    await wipe()
+    await startFirstSteps(GUITAR_SET_UP)
+    voiceSideOn()
+    await restoreBackup(json)
+    // That number is a song to sing on this phone.
+    expect((await db.songs.get(mine))?.instrument).toBe('voice')
+    expect(await progress()).toEqual({ 'sing-hot-cross-buns [voice]': ['level 1 held by voice'] })
+    expect(Object.keys((await loadLearnerModel()).songItems)).toEqual([])
+    // The run of the learner's own song is still history. It names no song here.
+    const runs = (await db.attempts.toArray()).filter((a) => a.kind === 'song')
+    expect(runs).toHaveLength(2)
+    expect(runs.filter((a) => a.instrument === undefined).map((a) => a.songId)).toEqual([undefined])
+  })
+
+  it('with the singing side off: the songs that sung progress hangs on are written all the same, and no other song to sing', async () => {
+    const { json } = await oldPhone(0)
+    await wipe()
+    await startFirstSteps(GUITAR_SET_UP)
+    await restoreBackup(json)
+    expect(await progress()).toEqual(EARNED)
+    expect((await db.songs.toArray()).filter((r) => r.instrument === 'voice').map((r) => r.builtinId).sort()).toEqual(['sing-hot-cross-buns', 'sing-mary-lamb'])
+  })
+
+  it('a file that is refused brings no songs', async () => {
+    const { json } = await oldPhone(0)
+    await wipe()
+    await expect(restoreBackup(JSON.stringify({ ...JSON.parse(json), version: 3 }))).rejects.toThrow('Unsupported training data version')
+    expect(await db.songs.count()).toBe(0)
+  })
+
+  it('on the phone it was made on: a backup, a reset of singing, and the backup put back leave every training row as it was', async () => {
+    const { json } = await oldPhone(2)
+    voiceSideOn()
+    const tables = ['skillStates', 'songItems', 'attempts', 'sessions', 'tests', 'profile', 'milestones', 'lessons'] as const
+    const dump = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await db.table(t).toArray()])))
+    const before = await dump()
+    const songs = (await db.songs.toArray()).map((r) => [r.id, r.builtinId])
+    await resetTrainingData('voice')
+    expect((await loadLearnerModel('voice')).songItems).toEqual({})
+    await restoreBackup(json)
+    expect(await dump()).toEqual(before)
+    expect((await db.songs.toArray()).map((r) => [r.id, r.builtinId])).toEqual(songs)
+  })
+
+  /**
+   * What the learner meets after a move is the next day's plan. Said without row numbers (a song by
+   * its bundled id), it has to be the plan the old phone would have made: before progress followed
+   * its song, Hot Cross Buns, sung clean, was planned on the new phone as a song never sung.
+   */
+  describe('the day planned after the move', () => {
+    const NEXT_DAY = new Date(T0 + 2 * 24 * 60 * 60 * 1000)
+
+    async function planned(instrument: 'guitar' | 'voice'): Promise<string[]> {
+      const session = await getOrCreateTodaySession({ settings: SETTINGS, now: NEXT_DAY, instrument })
+      return Promise.all(
+        session.plan.blocks.map(async (block) => {
+          if (block.kind === 'song') return `song ${(await db.songs.get(block.songId))?.builtinId}, level ${block.level}, ${block.passes ?? 1} times: ${block.reason}`
+          if (block.kind === 'test') return `check ${block.test}`
+          return `${block.kind} ${block.skillId} ${JSON.stringify(block.params)}, ${block.reps} rounds`
+        }),
+      )
+    }
+
+    it.each([['voice' as const], ['guitar' as const]])('for %s it is the day the old phone would have planned', async (instrument) => {
+      const { json } = await oldPhone(2)
+      voiceSideOn()
+      const there = await planned(instrument)
+      // A plan with a song in it: otherwise this would compare two days of exercises.
+      expect(there.some((line) => line.startsWith('song '))).toBe(true)
+      await wipe()
+      await startFirstSteps(GUITAR_SET_UP)
+      await restoreBackup(json)
+      expect(await planned(instrument)).toEqual(there)
+    })
+  })
+})
+
+/**
+ * With the singing side showing, a reset of singing takes the singer away and the shell sends the
+ * learner to the singing set-up a few milliseconds later. "Singing training data reset." was on the
+ * screen for one of them. So the line is left for the set-up, at the moment the work is done and before
+ * anything else is waited for: the shell does not wait either.
+ */
+describe('saying that it is done on the screen the learner lands on', () => {
+  afterEach(clearSetUpNotice)
+
+  /** A reset and a place to leave a line that write down what they were asked, in order. */
+  function tools(reset: (side: string | undefined) => Promise<void> = async () => undefined) {
+    const log: string[] = []
+    return {
+      log,
+      reset: async (side: 'guitar' | 'voice' | undefined) => {
+        await reset(side)
+        log.push(`reset ${side ?? 'everything'}`)
+      },
+      leave: (line: string) => void log.push(`leave "${line}"`),
+    }
+  }
+
+  it('a reset of singing with the singing side showing: done first, then the line is left for the set-up', async () => {
+    const kit = tools()
+    expect(await resetAndSay('voice', 'voice', kit)).toBe('Singing training data reset.')
+    expect(kit.log).toEqual(['reset voice', 'leave "Singing training data reset."'])
+  })
+
+  it('a reset of both does the same, in its own words', async () => {
+    const kit = tools()
+    expect(await resetAndSay('both', 'voice', kit)).toBe('Guitar and singing training data reset.')
+    expect(kit.log).toEqual(['reset everything', 'leave "Guitar and singing training data reset."'])
+  })
+
+  it('a reset that leaves the learner where they are leaves no line: the screen shows it itself', async () => {
+    for (const [scope, showing] of [['guitar', 'voice'], ['guitar', 'guitar'], ['voice', 'guitar'], ['both', 'guitar'], [undefined, 'guitar']] as const) {
+      const kit = tools()
+      await resetAndSay(scope, showing, kit)
+      expect(kit.log, `${scope} with ${showing} showing`).toEqual([`reset ${scope === 'guitar' || scope === 'voice' ? scope : 'everything'}`])
+    }
+  })
+
+  it('a reset that did not happen says nothing anywhere', async () => {
+    const kit = tools(async () => {
+      throw new Error('no room')
+    })
+    await expect(resetAndSay('voice', 'voice', kit)).rejects.toThrow('no room')
+    expect(kit.log).toEqual([])
+  })
+
+  it('on a real device the line waits for the set-up that the shell opens next', async () => {
+    await db.delete()
+    await db.open()
+    await saveProfile({ ...(await loadProfile('voice')), ...SET_UP })
+    expect(await resetAndSay('both', 'voice')).toBe('Guitar and singing training data reset.')
+    expect(await db.profile.get(2)).toBeUndefined()
+    expect(setUpNotice()).toBe('Guitar and singing training data reset.')
+  })
+
+  describe('after an import', () => {
+    function restore(): { log: string[]; steps: RestoreSteps; leave: (line: string) => void } {
+      const log: string[] = []
+      const steps: RestoreSteps = {
+        importData: async () => {
+          log.push('import')
+          return { attempts: 12, skills: 3 }
+        },
+        singerIsSetUp: async () => {
+          log.push('ask')
+          return false
+        },
+        installSongs: async () => undefined,
+      }
+      return { log, steps, leave: (line) => void log.push(`leave "${line}"`) }
+    }
+
+    it('a newer backup put in while the singing side is showing may take the singer: the line is left the moment the data is in', async () => {
+      const run = restore()
+      expect(await restoreAndSay('FILE', { version: 2, singing: false }, 'voice', run.steps, run.leave)).toEqual({ attempts: 12, skills: 3 })
+      // Before the songs are seen to: the shell sends the learner on as soon as the singer is gone.
+      expect(run.log).toEqual(['import', `leave "${IMPORT_DONE_FOR_SET_UP}"`, 'ask'])
+    })
+
+    it('a guitar backup leaves the singer, and an import with the guitar showing sends nobody anywhere: no line is left', async () => {
+      for (const [backup, showing] of [[{ version: 1, singing: false }, 'voice'], [{ version: 2, singing: false }, 'guitar'], [null, 'voice']] as const) {
+        const run = restore()
+        await restoreAndSay('FILE', backup, showing, run.steps, run.leave)
+        expect(run.log).toEqual(['import', 'ask'])
+      }
+    })
+
+    it('a file that was refused leaves no line', async () => {
+      const run = restore()
+      run.steps.importData = async () => {
+        throw new Error('Unsupported training data version')
+      }
+      await expect(restoreAndSay('FILE', { version: 2, singing: true }, 'voice', run.steps, run.leave)).rejects.toThrow()
+      expect(run.log).toEqual([])
+    })
+  })
+
+  /**
+   * The shell does not wait for the screen that made the change: it watches the singing profile and
+   * opens the set-up the moment the singer is gone. A reset has said its line by then. An import has
+   * not: once its data is in it still brings stored tempos in line, and only then comes back. So the
+   * set-up can be up before the line is left, and has to say it all the same.
+   */
+  describe('with the shell watching the singer, as it does on a device', () => {
+    const AT = { voiceOn: true, instrument: 'voice' as const, pathname: '/settings' }
+
+    /** The shell's door and the set-up behind it: what happened, in the order it happened. */
+    function shell(): { log: string[]; close(): void } {
+      const log: string[] = []
+      let stop = () => {}
+      const door = liveQuery(() => peekProfile('voice')).subscribe((singer) => {
+        if (setUpDoor(AT, singer) !== 'set-up' || log.includes('the set-up opens')) return
+        log.push('the set-up opens')
+        stop = takeSetUpNotice((line) => void log.push(`the set-up says "${line}"`))
+      })
+      return {
+        log,
+        close: () => {
+          door.unsubscribe()
+          stop()
+        },
+      }
+    }
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 50))
+
+    beforeEach(async () => {
+      await db.delete()
+      await db.open()
+      voiceSideOn()
+    })
+
+    /** A newer backup with no singer in it, and a singer on the device for it to take away. */
+    async function backupWithoutSinger(): Promise<string> {
+      const json = await exportTrainingData()
+      await saveProfile({ ...(await loadProfile('voice')), ...SET_UP })
+      return json
+    }
+
+    it('an import that takes the singer: the set-up opens and says that the backup was loaded', async () => {
+      const json = await backupWithoutSinger()
+      const device = shell()
+      try {
+        await settled()
+        expect(device.log).toEqual([])
+        await restoreAndSay(json, { version: 2, singing: false }, 'voice')
+        await settled()
+        expect(device.log).toEqual(['the set-up opens', `the set-up says "${IMPORT_DONE_FOR_SET_UP}"`])
+        // Said, and taken: nothing is left for a set-up opened later.
+        expect(setUpNotice()).toBeNull()
+      } finally {
+        device.close()
+      }
+    })
+
+    it('an import that comes back only after the set-up is up: the set-up says the line when it arrives', async () => {
+      const json = await backupWithoutSinger()
+      // The import of the device, back a moment after its data is in: what the work after it takes on a phone.
+      const slow: RestoreSteps = {
+        importData: async (file) => {
+          const counts = await importTrainingData(file)
+          await settled()
+          return counts
+        },
+        singerIsSetUp: async () => false,
+        installSongs: async () => undefined,
+      }
+      const device = shell()
+      try {
+        const importing = restoreAndSay(json, { version: 2, singing: false }, 'voice', slow)
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        // The singer is gone and the import has not come back: the set-up is up, with nothing to say yet.
+        expect(device.log).toEqual(['the set-up opens'])
+        await importing
+        expect(device.log).toEqual(['the set-up opens', `the set-up says "${IMPORT_DONE_FOR_SET_UP}"`])
+        expect(setUpNotice()).toBeNull()
+      } finally {
+        device.close()
+      }
+    })
+
+    it.each([
+      ['voice', 'Singing training data reset.'],
+      ['both', 'Guitar and singing training data reset.'],
+    ] as const)('a reset of %s: the set-up opens and says so', async (scope, line) => {
+      await saveProfile({ ...(await loadProfile('voice')), ...SET_UP })
+      const device = shell()
+      try {
+        await settled()
+        expect(await resetAndSay(scope, 'voice')).toBe(line)
+        await settled()
+        expect(device.log).toEqual(['the set-up opens', `the set-up says "${line}"`])
+      } finally {
+        device.close()
+      }
+    })
+
+    it('an import that leaves a singer who is set up: no set-up opens, and the line lapses unsaid', async () => {
+      await saveProfile({ ...(await loadProfile('voice')), ...SET_UP })
+      const json = await exportTrainingData()
+      const device = shell()
+      try {
+        await restoreAndSay(json, { version: 2, singing: true }, 'voice')
+        await settled()
+        expect(device.log).toEqual([])
+        expect(setUpNotice(Date.now() + SET_UP_NOTICE_MS + 1)).toBeNull()
+      } finally {
+        device.close()
+      }
     })
   })
 })
@@ -390,5 +882,47 @@ describe('the Singing card of Settings', () => {
 
   it('says nothing unkind and asks for no force', () => {
     for (const line of Object.values(SINGING_CARD)) expect(line).not.toMatch(/wrong|failed|tone deaf|louder|push|belt/i)
+  })
+})
+
+/**
+ * The first card of Settings is the guitar's speaker switch ("It stops the microphone from mistaking
+ * the song for your playing"). Right under it the Singing card tells a singer without headphones the
+ * opposite: sing to a click and a starting note. So once somebody can sing, the switch says whose it is.
+ */
+describe('the Sound card of Settings, once somebody can sing', () => {
+  const draw = () => renderToStaticMarkup(createElement(MemoryRouter, null, createElement(SettingsPage)))
+  const LABEL = 'Playing through the phone speaker (no headphones)'
+  const HINT = 'Turn this on if the sound comes out of your phone or computer speaker. It stops the microphone from mistaking the song for your playing. Headphones still score best.'
+
+  it('keeps the guitar words letter for letter, with the singing side off and on', () => {
+    for (const on of [false, true]) {
+      side.on = on
+      const text = textOf(draw()).map((line) => line.replace(/\s+/g, ' ').trim())
+      expect(text).toContain(LABEL)
+      expect(text).toContain(HINT)
+    }
+  })
+
+  it('says nothing more while the singing side is off', () => {
+    expect(textOf(draw())).not.toContain(SOUND_CARD.whose)
+  })
+
+  it('with the singing side on, one line says whose switch it is, between the guitar words and the Singing card', () => {
+    voiceSideOn()
+    const text = textOf(draw()).map((line) => line.replace(/\s+/g, ' ').trim())
+    const at = text.indexOf(SOUND_CARD.whose)
+    expect(at).toBeGreaterThan(text.indexOf(HINT))
+    expect(at).toBeLessThan(text.indexOf(SINGING_CARD.title))
+    expect(text.filter((line) => line === SOUND_CARD.whose)).toHaveLength(1)
+  })
+
+  it('the line names the guitar, tells a singer they do not need the switch, and says what they sing to instead', () => {
+    expect(SOUND_CARD.whose).toBe('This switch is for playing guitar. Singing does not need it: without headphones you sing to a click and your starting note.')
+    // The same remedy, in the same words, as the Singing card under it gives.
+    expect(SINGING_CARD.headphonesOff).toContain('you sing to a click and your starting note')
+    // It does not claim the switch has no effect on a sung run: the microphone is still opened as the switch says.
+    expect(SOUND_CARD.whose).not.toMatch(/does not use|has no effect|is ignored/i)
+    expect(SOUND_CARD.whose).not.toMatch(/wrong|failed|tone deaf|louder|push|belt/i)
   })
 })

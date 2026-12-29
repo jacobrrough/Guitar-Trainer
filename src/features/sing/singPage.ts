@@ -6,7 +6,7 @@
  *
  * The words follow docs/SINGING.md §10: short sentences, nothing that blames, and no number a beginner
  * cannot use. A result is counted in notes ("14 of 17 notes"), a key is moved in "small steps", and a
- * song that does not fit yet "comes later".
+ * song that does not fit yet "comes later", with the one thing that brings it said beside it.
  */
 import type { Chart } from '../../chart/types'
 import type { ScoreRecord, SongRecord } from '../../db/db'
@@ -17,6 +17,7 @@ import { GOOD_HIT_WEIGHT } from '../../training/constants'
 import { songLevelDone } from '../../training/review'
 import type { Profile, VoiceProfile } from '../../training/types'
 import type { ScoreSummary } from '../play/scoring'
+import { VOICE_CLOSER, everyNoteCounted } from '../play/voice/voiceCopy'
 
 export const SING_COPY = {
   inYourKey: 'In your key',
@@ -24,8 +25,13 @@ export const SING_COPY = {
   comesLater: 'Comes later',
   /** Under a key that is not the singer's own yet. */
   findYourNotes: 'Find your easy notes on the My voice page, and every song moves into your own key.',
-  /** Why a song comes later, for a singer whose easy notes were found, and for one who sings in starting notes. */
-  laterOwn: 'Songs with a smaller reach come first. This one will wait for you.',
+  /**
+   * Under a song that comes later, for a singer whose easy notes were found, and for one who sings in
+   * starting notes. Both say what brings the song. The app never widens easy notes by itself, so "this
+   * one will wait for you" was a promise nothing kept: finding them again is the one thing that can.
+   * It is said as an offer. Nothing here asks a singer to reach for more notes.
+   */
+  laterOwn: 'You can find your easy notes again on the My voice page whenever you like. When they hold enough notes, this song opens.',
   laterStarting: 'Find your easy notes on the My voice page. With your own notes it may fit.',
   myVoice: 'My voice',
   keyHelp: 'If the song sits too high or too low for you, move it a small step.',
@@ -56,9 +62,9 @@ export const SING_COPY = {
   newBest: 'That is your best so far on this level.',
   /**
    * Every note counted, and too few of them were right in the middle, or held long enough, for the level
-   * to be done well. In the words the lessons use for the screen: the dot is the voice, a bar is a note.
+   * to be done well. The sentence is the one a round of an exercise gets for the same reason (`VOICE_CLOSER`).
    */
-  closer: 'Next, keep your dot in the middle of each bar, right to the end.',
+  closer: VOICE_CLOSER,
   practiceRun: 'A practice line. It was not saved as a result.',
   notHere: 'This song is not here to sing.',
   backToSongs: 'Back to songs',
@@ -304,8 +310,7 @@ export function nextLevelAfter(level: number, run: Pick<ScoreSummary, 'perfects'
  * (a note that did not count has a tip of its own).
  */
 export function closerLine(run: Pick<ScoreSummary, 'perfects' | 'goods' | 'misses'>): string | null {
-  const everyNote = run.misses === 0 && run.perfects + run.goods > 0
-  return everyNote && !doneWell(run) ? SING_COPY.closer : null
+  return everyNoteCounted(run) && !doneWell(run) ? SING_COPY.closer : null
 }
 
 /** A counted run as the song row keeps it: under the level's number, and always at speed 1 (a song to sing is never slowed down). */

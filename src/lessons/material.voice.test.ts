@@ -288,6 +288,30 @@ describe('what a lesson says about its practice round is what is sung', () => {
     })
   })
 
+  it('lesson 5: "from memory" and "let your ear lead" are true with headphones on too, because no guide voice sings the tune along', () => {
+    expect(said(5)).toMatch(/a tune of three notes to sing back from memory/)
+    expect(said(5)).toMatch(/let your ear lead/)
+    inEveryRange(5, (chart, range, where) => {
+      expect(chart.voice!.unaided, where).toBe(true)
+      // As the lesson screen builds the round: it asks for a guide, and this round gets none.
+      expect(renderExerciseBacking(lessonDrillExercise(lesson(5), DEFAULT_TUNING, range), { guide: true }).wantsGuide, where).toBe(false)
+    })
+  })
+
+  it('a lesson whose line before the round says the notes are hidden, or that something is all the singer hears, has a round without a guide voice', () => {
+    // With headphones on the guide voice starts switched on and sings the singer's notes with them. Words
+    // that are only true without it may stand only before a round that has none.
+    const alone = /\b(hidden|from memory|only|just|on your own|by yourself)\b/i
+    const saying = WITH_DRILL.filter((l) => alone.test(l.drill!.hint))
+    expect(saying.map((l) => l.number)).toEqual([5])
+    for (const l of WITH_DRILL) {
+      for (const [, range] of STARTING) {
+        const round = renderExerciseBacking(lessonDrillExercise(l, DEFAULT_TUNING, range), { guide: true })
+        expect(round.wantsGuide, `lesson ${l.number}`).toBe(!saying.includes(l))
+      }
+    }
+  })
+
   it('lesson 6: five notes up and back, two for every click, short enough for one breath', () => {
     expect(said(6)).toMatch(/1 2 3 4 5, and back down to 1/)
     expect(said(6)).toMatch(/two for every click/)
@@ -340,13 +364,18 @@ describe('what a lesson says about its practice round is what is sung', () => {
     })
   })
 
-  it('lesson 8: the app gives the first note only, and the bars say 1, 3, 5, 3, 1', () => {
-    expect(said(8)).toMatch(/You hear only the first note\. Then sing 1, 3, 5, 3, 1/)
-    expect(said(8)).toMatch(/the app sings just the first note/)
-    inEveryRange(8, (chart, _range, where) => {
+  it('lesson 8: the app gives the first note and does not sing the rest first, and the bars say 1, 3, 5, 3, 1', () => {
+    expect(said(8)).toMatch(/The app gives you the first note\. Then sing 1, 3, 5, 3, 1/)
+    expect(said(8)).toMatch(/This time the app does not sing it all first\. It gives you the first note/)
+    // With headphones on, the guide voice sings this round along with the singer (the round is about
+    // jumps, not about memory). So the lesson never says the first note is "only" or "just" what is heard.
+    expect(said(8)).not.toMatch(/\b(only|just) the first note\b|\bsings (only|just)\b|\bhear (only|just)\b/i)
+    inEveryRange(8, (chart, range, where) => {
       const turns = turnsOf(chart)
       for (const turn of turns) expect(turn.map((n) => n.lyric), where).toEqual(['1', '3', '5', '3', '1'])
       expect(chart.voice!.cues.map((c) => c.midi), where).toEqual(turns.map((turn) => turn[0].midi))
+      expect(chart.voice!.unaided, where).toBeUndefined()
+      expect(renderExerciseBacking(lessonDrillExercise(lesson(8), DEFAULT_TUNING, range), { guide: true }).wantsGuide, where).toBe(true)
     })
   })
 

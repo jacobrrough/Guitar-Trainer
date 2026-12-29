@@ -158,6 +158,27 @@ describe('the singing course', () => {
     expect(first).toMatch(/not a voice doctor/i)
   })
 
+  it('does not announce in lesson 1 that the app is about to find easy notes the set-up has already found', () => {
+    // The set-up ends with the range finder and cannot be left without easy notes. Three cards later the
+    // lesson shows those notes, to keep or to find again: it must not send a beginner through the finder twice.
+    const before = lessonOf(1).learn[lessonOf(1).learn.length - 1].paragraphs.join(' ')
+    expect(before).toMatch(/Next you see the easy notes from your set-up, and you can find them again if you like\./)
+    expect(before).not.toMatch(/the app finds your easy notes|you hum, then slide/)
+    // Finding them again stays what it always was: never a test.
+    expect(before).toMatch(/If you do, stop while it is easy, because it is not a test of how high you can go\./)
+    expect(lessonOf(1).tool).toBe('range')
+  })
+
+  it('says nowhere in lesson 1 that the easy notes are still to be found: not on a card, and not in the line under its title', () => {
+    // The line under the title stands on the lesson list and on Today, where a beginner reads it straight
+    // after the set-up found the notes. "Find them again" is the one way the lesson may speak of finding.
+    const stillToFind = /\bfinds? (the|your|my) (easy )?notes\b(?! again)/i
+    expect('Find the notes that feel easy for you').toMatch(stillToFind)
+    expect('Next the app finds your easy notes: you hum, then slide your voice down and up.').toMatch(stillToFind)
+    for (const [where, text] of textsOf(lessonOf(1))) expect(text, where).not.toMatch(stillToFind)
+    expect(lessonOf(1).subtitle).toMatch(/notes that feel easy for you/)
+  })
+
   it('tells the singer to stop when dizzy wherever long breaths are practised', () => {
     const hold = textsOf(lessonOf(7)).map(([, text]) => text).join(' ')
     expect(hold).toMatch(/\bdizzy\b/i)
@@ -420,7 +441,8 @@ describe('the songs of the singing course', () => {
       const speaker = card.paragraphs.find((p) => /phone speaker/.test(p))!
       expect(speaker).toMatch(/\bclicks?\b/)
       expect(speaker).not.toMatch(/\b(quiet|silent)\b/)
-      expect(last.learn[0].paragraphs.join(' ')).toMatch(/you hear only the click/)
+      // (Not "you hear only the click": with headphones on the guide sings along from the first round.)
+      expect(last.learn[0].paragraphs.join(' ')).toMatch(/After that the click keeps time/)
       expect(level.echo).toBe(0)
       // With headphones the guide sings the singer's own notes: true of the levels on which it doubles them.
       expect(text).toMatch(/a guitar strums the chords and a voice sings your notes with you/)
@@ -504,6 +526,73 @@ describe('what the lessons say about their songs is true of the songs', () => {
     expect(widest('sing-ode-to-joy')).toBeLessThanOrEqual(2)
     expect(widest('sing-saints')).toBeGreaterThan(2)
     expect(lessonOf(8).unlocks).toContain('sing-saints')
+  })
+})
+
+describe('what the course announces as new is new', () => {
+  /** The lessons that sing a song straight through with its words: "a whole song". */
+  const whole = VOICE_COURSE.filter((l) => l.play && VOICE_LEVELS[l.play.level].echo === 0 && VOICE_LEVELS[l.play.level].shown === 'words')
+  const everything = (l: Lesson) => textsOf(l).map(([, text]) => text).join(' ')
+
+  it('calls no song the "first whole song" after a lesson has sung one', () => {
+    // Lessons 5 and 7 sing a whole song with its words, at the very level the last lesson sings its song.
+    expect(whole.map((l) => l.number)).toEqual([5, 7, 10])
+    expect(whole.map((l) => l.play!.level)).toEqual([2, 2, 2])
+    for (const l of VOICE_COURSE) {
+      if (!/\bfirst whole song\b/i.test(everything(l))) continue
+      expect(l.number, `${l.id} speaks of a first whole song`).toBeLessThanOrEqual(whole[0].number)
+    }
+    expect(lessonOf(10).title).toBe('A whole song, start to finish')
+  })
+
+  it('says in the last lesson that a whole song with its words has been sung before', () => {
+    const first = lessonOf(10).learn[0].paragraphs[0]
+    expect(first).toBe('Today you sing a whole song with its words, from the first line to the last, as you did with Hot Cross Buns.')
+    // True of every singer who gets here: the song named was sung whole, with its words, in an earlier lesson.
+    const before = whole.find((l) => l.play!.songId === 'sing-hot-cross-buns')!
+    expect(before.number).toBeLessThan(10)
+    // A singer whose goal is Mary Had a Little Lamb sings in lesson 10 exactly what lesson 7 sang: nothing here may call it new.
+    expect(lessonPlayFor(lessonOf(10), 'sing-mary-lamb')).toEqual(lessonOf(7).play)
+    expect(everything(lessonOf(10))).not.toMatch(/\bfirst (whole )?song\b|\bfor the first time\b/i)
+  })
+})
+
+describe('what a lesson says the singer hears is true with headphones on as well', () => {
+  // A singer who said in the set-up that they wear headphones starts every round and every song with the
+  // guide switched on, and it sings their notes with them: in a practice round that has a guide, and in a
+  // song up to "In tune". A sentence that says they hear "only" the click, or are given "just" one note,
+  // is then untrue, unless the sentence itself says that it speaks of the speaker or of no headphones.
+  const heardAlone = /\b(?:hears?|heard) (?:only|just)\b|\b(?:gives?|sings?) (?:you )?(?:only|just)\b|\b(?:only|just) (?:the click|one note|the first note|the starting note|one starting note)\b/i
+  const saysWhen = /\bspeaker\b|\bwithout (?:them|headphones)\b/i
+  const sentences = ALL_TEXT.flatMap(([where, text]) => text.split(/(?<=[.!?])\s+/).map((sentence) => [where, sentence] as const))
+
+  it('knows the sentences it is looking for, and the ones that say when they are true', () => {
+    for (const untrue of [
+      'After that you hear only the click, and you carry the tune yourself.',
+      'Now the app gives you just one note to start on, and you sing the whole song with its words.',
+      'This time the app sings just the first note.',
+      'You hear only the first note.',
+    ]) {
+      expect(untrue, untrue).toMatch(heardAlone)
+      expect(untrue, untrue).not.toMatch(saysWhen)
+    }
+    // One sentence of the course is of that kind and says when it holds: it is found, and let through.
+    const told = sentences.filter(([, sentence]) => heardAlone.test(sentence))
+    expect(told.map(([, sentence]) => sentence)).toEqual(['Without them it sings only in the gaps, and that is enough.'])
+    expect(told.every(([, sentence]) => saysWhen.test(sentence))).toBe(true)
+  })
+
+  it('no card, hint or closing line says "only" or "just" of what is heard, unless it says when', () => {
+    expect(sentences.filter(([, sentence]) => heardAlone.test(sentence) && !saysWhen.test(sentence))).toEqual([])
+  })
+
+  it('still tells a singer on the phone speaker what they will hear in the last lesson: the starting note, then the click', () => {
+    // The songs of lessons 5, 7 and 10 are sung at a level the guide doubles, so the cards say what both
+    // singers hear (a starting note, a click that keeps time) and leave the rest to the headphones card.
+    for (const l of [lessonOf(5), lessonOf(7), lessonOf(10)]) expect(VOICE_LEVELS[l.play!.level].doubled, l.id).toBe(true)
+    const first = lessonOf(10).learn[0].paragraphs.join(' ')
+    expect(first).toMatch(/The app gives you one starting note\. After that the click keeps time, and you carry the tune yourself\./)
+    expect(lessonOf(5).learn.flatMap((c) => c.paragraphs).join(' ')).toMatch(/Now the app gives you one note to start on, and you sing the whole song with its words\./)
   })
 })
 

@@ -24,6 +24,7 @@ import {
   saveProfile,
   saveSession,
   skipBlock,
+  songsBackupNeeds,
   updateStreak,
 } from './store'
 import { db, type SongRecord } from '../db/db'
@@ -208,6 +209,48 @@ describe('streak', () => {
     const p = await markSessionDay('2026-01-31')
     expect(p.sessionsSinceTest).toBe(1)
     expect((await markSessionDay('2026-02-01')).streak).toBe(2)
+  })
+
+  describe('a day a singer ended with "My voice is tired"', () => {
+    // Sung on the 1st, eight days running. On the 2nd the voice was tired before anything was sung.
+    const singer: Profile = { ...defaultProfile(1, 'voice'), streak: 8, longestStreak: 8, lastSessionDate: '2026-02-01', sessionsSinceTest: 3, voice: { tiredOn: '2026-02-02' } }
+
+    it('holds the streak: singing the day after carries it on, and the rest day itself is not counted', () => {
+      expect(updateStreak(singer, '2026-02-03')).toMatchObject({ streak: 9, longestStreak: 9, lastSessionDate: '2026-02-03' })
+      // Without the mark the same two days are a gap, as they always were.
+      expect(updateStreak({ ...singer, voice: {} }, '2026-02-03')).toMatchObject({ streak: 1, longestStreak: 8 })
+    })
+
+    it('is one day of rest, between two days of singing: a day missed beside it still ends the streak', () => {
+      // Nothing on the 3rd either.
+      expect(updateStreak(singer, '2026-02-04').streak).toBe(1)
+      // Nothing on the 1st: the day before the rest day was already missed.
+      expect(updateStreak({ ...singer, lastSessionDate: '2026-01-31' }, '2026-02-03').streak).toBe(1)
+      // A tired day long ago holds nothing now.
+      expect(updateStreak({ ...singer, voice: { tiredOn: '2026-01-20' } }, '2026-02-03').streak).toBe(1)
+    })
+
+    it('changes nothing for a singer who was tired after singing: that day counted already', () => {
+      const sangFirst: Profile = { ...singer, lastSessionDate: '2026-02-02', streak: 9, longestStreak: 9 }
+      expect(updateStreak(sangFirst, '2026-02-03').streak).toBe(10)
+      expect(updateStreak(sangFirst, '2026-02-04').streak).toBe(1)
+    })
+
+    it('is a practice day for nothing else: the day after is counted once, and the rest day never', async () => {
+      await saveProfile(singer)
+      const after = await markSessionDay('2026-02-03', 'voice')
+      expect(after).toMatchObject({ streak: 9, lastSessionDate: '2026-02-03', sessionsSinceTest: 4 })
+      // The mark stays where the Coach put it: the day after a tired day is planned gently from it.
+      expect(after.voice?.tiredOn).toBe('2026-02-02')
+    })
+
+    it('the guitar has no such day: its streak goes by the days played and nothing else', async () => {
+      await saveProfile(singer)
+      const guitar = { ...defaultProfile(1), streak: 8, longestStreak: 8, lastSessionDate: '2026-02-01' }
+      await saveProfile(guitar)
+      expect(updateStreak(guitar, '2026-02-03')).toMatchObject({ streak: 1, longestStreak: 8 })
+      expect((await markSessionDay('2026-02-03')).streak).toBe(1)
+    })
   })
 })
 
@@ -1110,5 +1153,497 @@ describe('harder cases for two instruments in one database', () => {
     expect((await milestonesSince(100, 'voice')).map((m) => m.key)).toEqual(['voice:streak:7', 'voice:streak:3'])
     expect((await milestonesSince(200, 'voice')).map((m) => m.key)).toEqual(['voice:streak:7'])
     expect((await listMilestones(2)).map((m) => m.key)).toEqual(['streak:14', 'streak:7'])
+  })
+})
+
+/**
+ * Song progress names a song by the number of its row, and a row number is only good on the device that
+ * gave it: a backup holds no songs. So the backup says which song each number meant, and the import
+ * finds that song among the rows of the device it is restored on. Before it did, a learner with two songs
+ * of their own found their sung Hot Cross Buns on Ode to Joy after moving to a new phone.
+ */
+describe('a backup says which song each song number meant', () => {
+  const STARTERS = ['open-strings-groove', 'ode-to-joy', 'twinkle-twinkle']
+  const TO_SING = ['sing-hot-cross-buns', 'sing-mary-lamb', 'sing-ode-to-joy']
+  const VOICE = { instrument: 'voice' } as const
+  let clock = 5000
+
+  /** A song row as light as the store needs it: every device gives its own numbers, and its own moment of making. */
+  function songRow(title: string, over: Partial<SongRecord> = {}): Omit<SongRecord, 'id'> {
+    clock += 10
+    return { title, artist: '', createdAt: clock, updatedAt: clock, audioType: '', audioName: '', duration: 10, chart: { title } as SongRecord['chart'], source: 'builtin', bpm: 80, bestScores: {}, lastLevel: null, lastSpeed: 1, playCount: 0, ...over }
+  }
+
+  /** Another phone: no rows, and every table counts from 1 again. */
+  async function newDevice(): Promise<void> {
+    await db.delete()
+    await db.open()
+  }
+  const guitarSetUp = () => db.songs.bulkAdd(STARTERS.map((id) => songRow(id, { builtinId: id })) as SongRecord[])
+  const singingSetUp = () => db.songs.bulkAdd(TO_SING.map((id) => songRow(id, { builtinId: id, ...VOICE })) as SongRecord[])
+  const ownSong = async (title: string) => (await db.songs.add(songRow(title, { source: 'midi' }) as SongRecord)) as number
+  const rowOf = async (builtinId: string) => (await db.songs.where('builtinId').equals(builtinId).first())!.id
+  /** The song a number names on this device. */
+  const nameOf = async (songId: number | undefined) => {
+    const row = songId === undefined ? undefined : await db.songs.get(songId)
+    return row ? `${row.builtinId ?? row.title} [${row.instrument ?? 'guitar'}]` : 'no song'
+  }
+
+  /** What one counted run of a song leaves behind, as the Coach stores it: the item, the run and, for a clean one, the milestone. */
+  async function played(songId: number, level: number, stamp: { instrument?: 'voice' } = {}): Promise<void> {
+    await db.songItems.put(songItem(songId, level, stamp))
+    await recordAttempt(attempt({ kind: 'song', skillId: undefined, songId, level, ...stamp }))
+    await db.milestones.add({ at: 1, type: 'song', songId, title: `song ${songId}`, detail: 'd', value: level, key: `song:${songId}:${level}`, ...stamp })
+  }
+
+  /** A day's plan with one exercise and the songs asked for, in that order. */
+  function planWith(date: string, songIds: number[], voice = false): SessionRecord {
+    const prefix = voice ? `voice-${date}-` : `${date}-`
+    const songs = songIds.map((songId, i) => ({ id: `${prefix}${i + 1}-song`, kind: 'song' as const, status: 'pending' as const, minutes: 4, songId, level: 1, speed: 1, reason: 'r' }))
+    return { date, plan: { date, minutes: 10, dayFactor: 1, blocks: [block(`${prefix}0-warmup`), ...songs], explanation: [] }, minutesDone: 0, completedBlockIds: [], startedAt: 1 }
+  }
+
+  /** A check with one song task, and the run of it that the check keeps. */
+  function checkOn(songId: number, stamp: { instrument?: 'voice' } = {}): TestRecord {
+    const params = { tempo: 80, bars: 0, songId, level: 1 }
+    const task = { id: 'checkpoint-03', title: 't', instructions: 'i', skillIds: [], generatorId: 'song', params, difficulty: 40, passCriteria: { minAccuracy: 0.8, maxMedianMs: 60, maxStdevMs: 60 } }
+    const run = attempt({ kind: 'test', skillId: undefined, songId, level: 1, params, ...stamp })
+    return { ...testRecord(1), tasks: [task], results: [{ taskId: task.id, attempt: run, passed: true }], ...stamp }
+  }
+
+  /** Every song item, by the song it names on this device. */
+  async function itemsBySong(): Promise<Record<string, string[]>> {
+    const out: Record<string, string[]> = {}
+    for (const item of await db.songItems.toArray()) {
+      expect(item.key).toBe(`${item.songId}:${item.level}`)
+      ;(out[await nameOf(item.songId)] ??= []).push(`level ${item.level}${item.instrument ? ' sung' : ''}`)
+    }
+    return out
+  }
+
+  /**
+   * The old phone: the guitar set-up, `own` songs of the learner's own, then the singing set-up. Guitar
+   * progress on Ode to Joy, sung progress on Hot Cross Buns and Mary Had a Little Lamb. Resolves to the backup.
+   */
+  async function oldPhone(own: number): Promise<string> {
+    await newDevice()
+    await guitarSetUp()
+    for (let i = 0; i < own; i++) await ownSong(`My song ${i + 1}`)
+    await singingSetUp()
+    await saveProfile(defaultProfile(1))
+    await saveProfile(voiceProfile())
+    const ode = await rowOf('ode-to-joy')
+    const buns = await rowOf('sing-hot-cross-buns')
+    const mary = await rowOf('sing-mary-lamb')
+    await played(ode, 1)
+    await played(buns, 2, VOICE)
+    await played(mary, 0, VOICE)
+    await saveSession(planWith('2026-03-10', [ode]))
+    await saveSession(planWith('2026-03-10', [buns, mary], true))
+    await recordTest(checkOn(ode))
+    await recordTest(checkOn(buns, VOICE))
+    return exportTrainingData()
+  }
+
+  const EARNED = { 'ode-to-joy [guitar]': ['level 1'], 'sing-hot-cross-buns [voice]': ['level 2 sung'], 'sing-mary-lamb [voice]': ['level 0 sung'] }
+
+  /** Everything else that names a song, by the song it names here: runs, milestones, plan blocks, check tasks and the runs a check keeps. */
+  async function everythingElse(): Promise<Record<string, string[]>> {
+    const runs = await Promise.all((await db.attempts.toArray()).filter((a) => a.kind === 'song').map((a) => nameOf(a.songId)))
+    const milestones = await Promise.all(
+      (await db.milestones.toArray()).map(async (m) => {
+        expect(m.key).toBe(`song:${m.songId}:${m.value}`)
+        return nameOf(m.songId)
+      }),
+    )
+    const blocks = await Promise.all((await db.sessions.toArray()).flatMap((s) => s.plan.blocks).map((b) => (b.kind === 'song' ? nameOf(b.songId) : 'exercise')))
+    const tests = await db.tests.toArray()
+    const tasks = await Promise.all(tests.flatMap((t) => t.tasks).map((t) => nameOf(t.params.songId as number | undefined)))
+    const kept = await Promise.all(tests.flatMap((t) => t.results).map((r) => nameOf(r.attempt.songId)))
+    const keptParams = await Promise.all(tests.flatMap((t) => t.results).map((r) => nameOf(r.attempt.params?.songId as number | undefined)))
+    return { runs: runs.sort(), milestones: milestones.sort(), blocks, tasks: tasks.sort(), kept: kept.sort(), keptParams: keptParams.sort() }
+  }
+
+  const ALL_THREE = ['ode-to-joy [guitar]', 'sing-hot-cross-buns [voice]', 'sing-mary-lamb [voice]']
+  const NAMED_RIGHT = {
+    runs: ALL_THREE,
+    milestones: ALL_THREE,
+    blocks: ['exercise', 'ode-to-joy [guitar]', 'exercise', 'sing-hot-cross-buns [voice]', 'sing-mary-lamb [voice]'],
+    tasks: ['ode-to-joy [guitar]', 'sing-hot-cross-buns [voice]'],
+    kept: ['ode-to-joy [guitar]', 'sing-hot-cross-buns [voice]'],
+    keptParams: ['ode-to-joy [guitar]', 'sing-hot-cross-buns [voice]'],
+  }
+
+  it('lists every song row in the backup: its number, the bundled song it is, whose it is, and when it was made', async () => {
+    await newDevice()
+    await guitarSetUp()
+    const mine = await ownSong('My song')
+    await singingSetUp()
+    const data = JSON.parse(await exportTrainingData()) as { version: number; songIndex: { id: number; builtinId?: string; instrument?: string; createdAt?: number }[] }
+    // Still version 2: a copy of the app without this index reads the file as it always did.
+    expect(data.version).toBe(2)
+    expect(data.songIndex.map((s) => [s.id, s.builtinId, s.instrument])).toEqual([
+      [1, 'open-strings-groove', undefined],
+      [2, 'ode-to-joy', undefined],
+      [3, 'twinkle-twinkle', undefined],
+      [mine, undefined, undefined],
+      [5, 'sing-hot-cross-buns', 'voice'],
+      [6, 'sing-mary-lamb', 'voice'],
+      [7, 'sing-ode-to-joy', 'voice'],
+    ])
+    expect(data.songIndex[3].createdAt).toBe((await db.songs.get(mine))?.createdAt)
+    // Nothing of a song itself: no chart, no sound.
+    for (const entry of data.songIndex) expect(Object.keys(entry).every((key) => ['id', 'builtinId', 'instrument', 'createdAt'].includes(key))).toBe(true)
+  })
+
+  it('two songs of their own on the old phone: on the new one the songs to sing sit two rows further up, and every row still finds its song', async () => {
+    const json = await oldPhone(2)
+    // The new phone goes through the guitar set-up, and the songs to sing are written before the import.
+    await newDevice()
+    await guitarSetUp()
+    await singingSetUp()
+    expect(await rowOf('sing-hot-cross-buns')).toBe(4)
+    await importTrainingData(json)
+    expect(await itemsBySong()).toEqual(EARNED)
+    expect(await everythingElse()).toEqual(NAMED_RIGHT)
+    // Each side still holds its own, and only its own.
+    expect(Object.keys((await loadLearnerModel()).songItems)).toEqual([`${await rowOf('ode-to-joy')}:1`])
+    expect(Object.keys((await loadLearnerModel('voice')).songItems).sort()).toEqual([`${await rowOf('sing-hot-cross-buns')}:2`, `${await rowOf('sing-mary-lamb')}:0`])
+  })
+
+  it('the import first on an empty phone, where the songs to sing take the first rows: guitar progress stays with the guitar song', async () => {
+    const json = await oldPhone(0)
+    await newDevice()
+    await singingSetUp()
+    await guitarSetUp()
+    // Row 2 was the guitar's Ode to Joy on the old phone. Here it is a song to sing.
+    expect(await nameOf(2)).toBe('sing-mary-lamb [voice]')
+    await importTrainingData(json)
+    expect(await itemsBySong()).toEqual(EARNED)
+    expect(await everythingElse()).toEqual(NAMED_RIGHT)
+  })
+
+  it('a guitar learner moving phones: progress on a starter song follows the song, whatever row it has there', async () => {
+    await newDevice()
+    await guitarSetUp()
+    await saveProfile(defaultProfile(1))
+    await played(await rowOf('ode-to-joy'), 3)
+    await played(await rowOf('twinkle-twinkle'), 0)
+    const json = await exportTrainingData()
+    // On the new phone a song of their own came first, so every starter song sits one row further down.
+    await newDevice()
+    await ownSong('Brought along')
+    await guitarSetUp()
+    expect(await nameOf(2)).toBe('open-strings-groove [guitar]')
+    await importTrainingData(json)
+    expect(await itemsBySong()).toEqual({ 'ode-to-joy [guitar]': ['level 3'], 'twinkle-twinkle [guitar]': ['level 0'] })
+    expect((await everythingElse()).runs).toEqual(['ode-to-joy [guitar]', 'twinkle-twinkle [guitar]'])
+    expect((await everythingElse()).milestones).toEqual(['ode-to-joy [guitar]', 'twinkle-twinkle [guitar]'])
+  })
+
+  it('a round trip on the same device changes nothing', async () => {
+    const json = await oldPhone(2)
+    // Progress on a song of the learner's own as well: on the device that holds the song it stays.
+    const mine = (await db.songs.where('title').equals('My song 1').first())!.id
+    await played(mine, 4)
+    await db.sessions.where('date').equals('2026-03-10').filter((s) => s.instrument === 'guitar').modify((s) => void s.plan.blocks.push(...planWith('2026-03-10', [mine]).plan.blocks.slice(1)))
+    const before = await dump()
+    const again = await exportTrainingData()
+    expect(JSON.parse(again).songIndex).toEqual(JSON.parse(json).songIndex)
+    await resetTrainingData()
+    await importTrainingData(again)
+    expect(await dump()).toEqual(before)
+    // And over rows that are still there, as the import button does it.
+    await importTrainingData(again)
+    expect(await dump()).toEqual(before)
+  })
+
+  it('a song that is not on this device: its rows are left out, never handed to the song that holds its number here', async () => {
+    const json = await oldPhone(1)
+    // Row 4 was the learner's own song there. Here it is Hot Cross Buns, and Mary Had a Little Lamb was never written.
+    await newDevice()
+    await guitarSetUp()
+    await db.songs.add(songRow('sing-hot-cross-buns', { builtinId: 'sing-hot-cross-buns', ...VOICE }) as SongRecord)
+    const data = JSON.parse(json) as { songItems: SongItemState[]; attempts: Attempt[]; milestones: Milestone[]; sessions: SessionRecord[]; tests: TestRecord[] }
+    // Guitar progress on that song of their own, in every shape progress has.
+    data.songItems.push(songItem(4, 1))
+    data.attempts.push({ ...attempt({ kind: 'song', skillId: undefined, songId: 4, level: 1, at: 77 }), id: 900 })
+    data.milestones.push({ id: 900, at: 1, type: 'song', songId: 4, title: 'mine', detail: 'd', value: 1, key: 'song:4:1' })
+    data.sessions.find((s) => s.instrument === 'guitar')!.plan.blocks.push(...planWith('2026-03-10', [4]).plan.blocks.slice(1))
+    data.tests.push({ ...checkOn(4), id: 900 })
+    expect(await importTrainingData(JSON.stringify(data))).toEqual({ attempts: data.attempts.length, skills: 0 })
+
+    expect(await itemsBySong()).toEqual({ 'ode-to-joy [guitar]': ['level 1'], 'sing-hot-cross-buns [voice]': ['level 2 sung'] })
+    expect((await everythingElse()).milestones).toEqual(['ode-to-joy [guitar]', 'sing-hot-cross-buns [voice]'])
+    // A run is history, whatever became of its song: it stays, without the number that would name another song here.
+    const runs = await db.attempts.toArray()
+    expect(runs).toHaveLength(data.attempts.length)
+    expect(runs.filter((a) => a.kind === 'song').map((a) => a.songId).sort()).toEqual([await rowOf('ode-to-joy'), await rowOf('sing-hot-cross-buns'), undefined, undefined].sort())
+    expect(runs.find((a) => a.at === 77)).toMatchObject({ kind: 'song', level: 1 })
+    // A plan cannot ask for a song that is not here: the block is taken out, the rest of the day stays.
+    const blocks = (await db.sessions.toArray()).map((s) => s.plan.blocks.map((b) => (b.kind === 'song' ? `song ${b.songId}` : b.id)))
+    expect(blocks).toEqual([
+      ['2026-03-10-0-warmup', `song ${await rowOf('ode-to-joy')}`],
+      ['voice-2026-03-10-0-warmup', `song ${await rowOf('sing-hot-cross-buns')}`],
+    ])
+    // A check that was taken stays whole; the task and its run only lose the number.
+    const checks = await db.tests.toArray()
+    expect(checks).toHaveLength(3)
+    const lost = checks.find((t) => t.id === 900)!
+    expect(lost.tasks[0]).toMatchObject({ generatorId: 'song', params: { tempo: 80, level: 1 } })
+    expect('songId' in lost.tasks[0].params).toBe(false)
+    expect('songId' in lost.results[0].attempt).toBe(false)
+    expect('songId' in (lost.results[0].attempt.params ?? {})).toBe(false)
+  })
+
+  it("a learner's own song is that song only on the device that holds it", async () => {
+    await newDevice()
+    const there = await ownSong('Written there')
+    await saveProfile(defaultProfile(1))
+    await played(there, 2)
+    const json = await exportTrainingData()
+    // Another phone, another song of their own under the same number.
+    await newDevice()
+    expect(await ownSong('Written here')).toBe(there)
+    await importTrainingData(json)
+    expect(await db.songItems.count()).toBe(0)
+    expect(await db.milestones.count()).toBe(0)
+    expect((await db.attempts.toArray()).map((a) => a.songId)).toEqual([undefined])
+    // And on a phone where the number is free: left out too, so the next song to take the number starts clean.
+    await newDevice()
+    await importTrainingData(json)
+    expect(await db.songItems.count()).toBe(0)
+  })
+
+  it('progress whose song had been deleted before the backup was made stays as it was where its number is free, and is left out where another song holds it', async () => {
+    await newDevice()
+    await saveProfile(defaultProfile(1))
+    await played(7, 1)
+    const json = await exportTrainingData()
+    expect(JSON.parse(json).songIndex).toEqual([])
+    const before = await dump()
+    await importTrainingData(json)
+    expect(await dump()).toEqual(before)
+    for (let i = 0; i < 7; i++) await ownSong(`Song ${i + 1}`)
+    await importTrainingData(json)
+    expect(await db.songItems.count()).toBe(0)
+  })
+
+  it('progress on a song deleted before the backup: kept on the phone that made the backup, and on another phone not left waiting for the next song to take its number', async () => {
+    // The old phone: the starter songs and a song of the learner's own, which was played and then deleted.
+    await newDevice()
+    await guitarSetUp()
+    const gone = await ownSong('Played, then deleted')
+    await saveProfile(defaultProfile(1))
+    await played(await rowOf('ode-to-joy'), 1)
+    await played(gone, 2)
+    await db.songs.delete(gone)
+    const json = await exportTrainingData()
+    expect((JSON.parse(json) as { songIndex: { id: number }[] }).songIndex.map((s) => s.id)).toEqual([1, 2, 3])
+    // On that phone a number is never given out twice, so what hangs on it can stay: a backup put back changes nothing.
+    const before = await dump()
+    await importTrainingData(json)
+    expect(await dump()).toEqual(before)
+
+    // The new phone, after the guitar set-up. The number is free here, for now.
+    await newDevice()
+    await guitarSetUp()
+    expect(await db.songs.get(gone)).toBeUndefined()
+    expect(await importTrainingData(json)).toEqual({ attempts: 2, skills: 0 })
+    // The next song the learner brings takes that number. It was never played: nothing may be waiting for it.
+    expect(await ownSong('Brought later')).toBe(gone)
+    expect(await itemsBySong()).toEqual({ 'ode-to-joy [guitar]': ['level 1'] })
+    expect((await db.milestones.toArray()).map((m) => m.key)).toEqual([`song:${await rowOf('ode-to-joy')}:1`])
+    // The run is history and stays, without the number.
+    expect((await db.attempts.toArray()).map((a) => a.songId)).toEqual([await rowOf('ode-to-joy'), undefined])
+  })
+
+  it('a backup of a phone that had no song at all says nothing about where it was made: its numbers stay only where this phone has no song either', async () => {
+    await newDevice()
+    await saveProfile(defaultProfile(1))
+    await played(13, 1)
+    const json = await exportTrainingData()
+    // A phone with songs, and number 13 still free: the next song would take it.
+    await newDevice()
+    await guitarSetUp()
+    await importTrainingData(json)
+    expect(await db.songItems.count()).toBe(0)
+    expect(await db.milestones.count()).toBe(0)
+    expect((await db.attempts.toArray()).map((a) => a.songId)).toEqual([undefined])
+  })
+
+  it('a file without the list of songs is read as it always was, number for number', async () => {
+    const json = await oldPhone(2)
+    const { songIndex: _songIndex, ...plain } = JSON.parse(json) as Record<string, unknown>
+    await newDevice()
+    await guitarSetUp()
+    await singingSetUp()
+    await importTrainingData(JSON.stringify(plain))
+    expect((await db.songItems.toArray()).map((i) => i.key).sort()).toEqual(['2:1', '6:2', '7:0'])
+    expect((await db.milestones.toArray()).map((m) => m.key).sort()).toEqual(['song:2:1', 'song:6:2', 'song:7:0'])
+    expect((await db.attempts.toArray()).filter((a) => a.kind === 'song').map((a) => a.songId).sort()).toEqual([2, 6, 7])
+  })
+
+  it('a guitar backup (version 1) that names its songs is placed the same way, beside the singing rows of the device', async () => {
+    const json = await oldPhone(0)
+    const old = JSON.stringify({ ...JSON.parse(json), version: 1, profiles: undefined })
+    await newDevice()
+    await singingSetUp()
+    await guitarSetUp()
+    await saveProfile(voiceProfile())
+    const twinkle = await rowOf('sing-ode-to-joy')
+    await played(twinkle, 0, VOICE)
+    await importTrainingData(old)
+    // Only the guitar rows of the file came in, on the guitar's own song; the singer's row stayed.
+    expect(await itemsBySong()).toEqual({ 'ode-to-joy [guitar]': ['level 1'], 'sing-ode-to-joy [voice]': ['level 0 sung'] })
+    expect((await db.milestones.toArray()).map((m) => m.key).sort()).toEqual([`song:${twinkle}:0`, `song:${await rowOf('ode-to-joy')}:1`].sort())
+  })
+
+  it('two rows for one bundled song on the old device do not stop the import: one item and one milestone come out of them', async () => {
+    await newDevice()
+    await guitarSetUp()
+    const twin = (await db.songs.add(songRow('ode-to-joy', { builtinId: 'ode-to-joy' }) as SongRecord)) as number
+    await saveProfile(defaultProfile(1))
+    await played(await rowOf('ode-to-joy'), 1)
+    await db.songItems.put(songItem(twin, 1, { lastAt: 50, bestAccuracy: 0.95 }))
+    await db.milestones.add({ at: 2, type: 'song', songId: twin, title: 'twin', detail: 'd', value: 1, key: `song:${twin}:1` })
+    const json = await exportTrainingData()
+    await newDevice()
+    await guitarSetUp()
+    await importTrainingData(json)
+    // The one played last is the state of the song.
+    expect(await db.songItems.toArray()).toEqual([songItem(2, 1, { lastAt: 50, bestAccuracy: 0.95 })])
+    expect((await db.milestones.toArray()).map((m) => m.key)).toEqual(['song:2:1'])
+  })
+
+  it('says which bundled songs its progress hangs on, so they can be written before the import, and names no others', async () => {
+    const json = await oldPhone(2)
+    // Ode to Joy on the guitar, two songs sung. Not the songs nothing was played on, and not the learner's own.
+    const SUNG = [
+      ['sing-hot-cross-buns', 'voice'],
+      ['sing-mary-lamb', 'voice'],
+    ]
+    expect(songsBackupNeeds(json).map((s) => [s.builtinId, s.instrument])).toEqual([['ode-to-joy', undefined], ...SUNG])
+    // A song that only a plan asks for, or only a check, is needed as well.
+    await saveSession(planWith('2026-03-11', [await rowOf('twinkle-twinkle')]))
+    await recordTest(checkOn(await rowOf('sing-ode-to-joy'), VOICE))
+    const more = await exportTrainingData()
+    expect(songsBackupNeeds(more).map((s) => s.builtinId)).toEqual(['ode-to-joy', 'twinkle-twinkle', 'sing-hot-cross-buns', 'sing-mary-lamb', 'sing-ode-to-joy'])
+    // Out of a guitar backup only the guitar rows are taken, so only their songs are needed.
+    expect(songsBackupNeeds(JSON.stringify({ ...JSON.parse(more), version: 1 })).map((s) => s.builtinId)).toEqual(['ode-to-joy', 'twinkle-twinkle'])
+    // A file without the list names nothing, and one that cannot be read is left to the import to refuse.
+    expect(songsBackupNeeds(JSON.stringify({ ...JSON.parse(more), songIndex: undefined }))).toEqual([])
+    expect(songsBackupNeeds('FILE')).toEqual([])
+    expect(songsBackupNeeds(JSON.stringify({ ...JSON.parse(more), version: 3 }))).toEqual([])
+  })
+
+  it('refuses a list of songs that is not a list, and leaves the data alone', async () => {
+    const json = await oldPhone(0)
+    const before = await dump()
+    for (const broken of ['x', { 1: 'ode-to-joy' }, [null], [{ builtinId: 'ode-to-joy' }]]) {
+      await expect(importTrainingData(JSON.stringify({ ...JSON.parse(json), songIndex: broken }))).rejects.toThrow(/^Invalid training data: songIndex/)
+    }
+    expect(await dump()).toEqual(before)
+  })
+
+  /**
+   * A backup is what a learner reaches for when something on the device is not right. Before backups
+   * listed their songs an export never opened the song table, so a song row that cannot be read must
+   * not be what stops one now.
+   */
+  it('a song table that cannot be read does not stop a backup: the file is written without the list, and is read as such a file always was', async () => {
+    const whole = JSON.parse(await oldPhone(0)) as Record<string, unknown>
+    const before = await dump()
+    const each = vi.spyOn(db.songs, 'each').mockRejectedValue(new Error('DataError: the record could not be read'))
+    let json: string
+    try {
+      json = await exportTrainingData()
+    } finally {
+      each.mockRestore()
+    }
+    const written = JSON.parse(json) as Record<string, unknown>
+    expect('songIndex' in written).toBe(false)
+    // Every training row is in it all the same.
+    const { songIndex: _songIndex, exportedAt: _then, ...rows } = whole
+    const { exportedAt: _now, ...same } = written
+    expect(same).toEqual(rows)
+    await resetTrainingData()
+    await importTrainingData(json)
+    expect(await dump()).toEqual(before)
+  })
+})
+
+/**
+ * A song row remembers its best runs, how often it was played and the level played last. On a song to
+ * sing that is the singer's practice history as much as any run: the library reads "Sung 4 times" from
+ * it and the song opens on the level sung last. A song to sing cannot be deleted, so only a reset can
+ * clear it.
+ */
+describe('a reset of singing and what the sung songs remember', () => {
+  const best = (level: number) => ({ level, score: 1700, accuracy: 1, maxStreak: 17, perfects: 17, goods: 0, misses: 0, speed: 1, date: 5 })
+  const PLAYED = { bestScores: { '1': best(1), '6': best(6) }, playCount: 4, lastLevel: 6, lastSpeed: 0.75, updatedAt: 77 }
+  const AS_NEW = { bestScores: {}, playCount: 0, lastLevel: null, lastSpeed: 1 }
+
+  function row(title: string, over: Partial<SongRecord> = {}): Omit<SongRecord, 'id'> {
+    return { title, artist: '', createdAt: 1, updatedAt: 1, audioType: '', audioName: '', duration: 10, chart: { title } as SongRecord['chart'], source: 'builtin', bpm: 80, bestScores: {}, lastLevel: null, lastSpeed: 1, playCount: 0, ...over }
+  }
+
+  let before: SongRecord[]
+
+  beforeEach(async () => {
+    await db.songs.clear()
+    await db.songs.bulkAdd([
+      row('Ode to Joy', { builtinId: 'ode-to-joy', ...PLAYED }),
+      row('Hot Cross Buns', { builtinId: 'sing-hot-cross-buns', instrument: 'voice', ...PLAYED }),
+      row('A song of mine', { source: 'midi', ...PLAYED }),
+      row('Mary Had a Little Lamb', { builtinId: 'sing-mary-lamb', instrument: 'voice' }),
+    ] as SongRecord[])
+    before = await db.songs.toArray()
+    await seedGuitar()
+    await seedVoice()
+  })
+
+  it.each([['voice' as const], [undefined]])('reset of %s: the songs to sing are as new, under the rows and numbers they had', async (side) => {
+    await resetTrainingData(side)
+    const after = await db.songs.toArray()
+    expect(after.map((s) => s.id)).toEqual(before.map((s) => s.id))
+    const sung = after.filter((s) => s.instrument === 'voice')
+    expect(sung).toHaveLength(2)
+    for (const song of sung) expect(song).toMatchObject(AS_NEW)
+    // Nothing else about the row moved: the tune, the names, the moment it was made.
+    expect(sung).toEqual(before.filter((s) => s.instrument === 'voice').map((s) => ({ ...s, ...AS_NEW })))
+  })
+
+  it.each([['voice' as const], [undefined], ['guitar' as const]])('reset of %s: a guitar song keeps its best runs, its plays and its last level, as it always did', async (side) => {
+    await resetTrainingData(side)
+    const after = await db.songs.toArray()
+    expect(after.filter((s) => s.instrument !== 'voice')).toEqual(before.filter((s) => s.instrument !== 'voice'))
+    expect(after.find((s) => s.title === 'Ode to Joy')).toMatchObject(PLAYED)
+    expect(after.find((s) => s.title === 'A song of mine')).toMatchObject(PLAYED)
+  })
+
+  it('a reset of the guitar leaves what the sung songs remember', async () => {
+    await resetTrainingData('guitar')
+    expect(await db.songs.toArray()).toEqual(before)
+  })
+
+  it('an import is not a reset: the song rows stay as they are, whichever kind of backup it is', async () => {
+    const both = await exportTrainingData()
+    await importTrainingData(both)
+    expect(await db.songs.toArray()).toEqual(before)
+    await importTrainingData(JSON.stringify({ ...JSON.parse(both), version: 1, profiles: undefined }))
+    expect(await db.songs.toArray()).toEqual(before)
+  })
+
+  it('a reset that cannot finish leaves the songs as they were, with everything else', async () => {
+    const rows = await dump()
+    const clear = vi.spyOn(db.attempts, 'clear').mockRejectedValue(new Error('no room'))
+    try {
+      await expect(resetTrainingData()).rejects.toThrow()
+    } finally {
+      clear.mockRestore()
+    }
+    expect(await db.songs.toArray()).toEqual(before)
+    expect(await dump()).toEqual(rows)
   })
 })

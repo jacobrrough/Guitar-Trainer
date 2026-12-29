@@ -165,23 +165,37 @@ export const SAME_OCTAVE_REACH = 10
  * early), so for that moment the note before is heard against the new one. C against the G above it
  * is seven under, and the nearest octave of C is five over: the dot would flash above the bar and
  * come back down, on every such jump, for as long as the sound delay of the phone.
+ *
+ * `from` is the note the dot was drawn by before this one. Where the tune itself jumps an octave (or
+ * two), a voice that has stayed by the note before is out of reach of the new one, and "the octave
+ * nearest the note" would lift it onto the bar: home held through home, octave, home was drawn as the
+ * jump being sung. The scorer does not count that note (`VoiceTracker`, `offOctave`), so the dot does
+ * not draw it either: after such a jump a voice still within reach of the note before keeps its octave.
+ * The scorer asks this within a turn only, so the renderer hands over no `from` for the first note
+ * after a breath or after one of the app's own notes: there the nearest octave is the one that counts.
  */
-export function octaveShift(midi: number, near: number, kept?: number | null): number {
-  if (kept !== undefined && kept !== null && Math.abs(midi + 12 * kept - near) <= SAME_OCTAVE_REACH) return kept
+export function octaveShift(midi: number, near: number, kept?: number | null, from?: number | null): number {
+  if (kept !== undefined && kept !== null) {
+    const drawn = midi + 12 * kept
+    if (Math.abs(drawn - near) <= SAME_OCTAVE_REACH) return kept
+    const jumped = from !== undefined && from !== null && near !== from && (near - from) % 12 === 0
+    if (jumped && Math.abs(drawn - from) <= SAME_OCTAVE_REACH) return kept
+  }
   return Math.round((near - midi) / 12) + 0
 }
 
 /**
  * Where the dot goes for a sung pitch: moved by whole octaves to lie by `near` (the note being sung;
  * the middle of the lanes when there is none), then kept inside the lanes. `kept` is the octave the
- * dot was last moved by, if it has been drawn before (see `octaveShift`).
+ * dot was last moved by, if it has been drawn before, and `from` the note it was drawn by before this
+ * one (see `octaveShift`).
  *
  * Folding towards the note, and not towards the middle of the screen, matters on lanes taller than an
  * octave: there the octave below a high note is on screen too, and the dot belongs on the bar.
  * A voice that is off the top or the bottom stays at the edge, which still says "over" or "under".
  */
-export function foldIntoWindow(midi: number, win: PitchWindow, near: number = (win.bottom + win.top) / 2, kept?: number | null): number {
-  return clamp(midi + 12 * octaveShift(midi, near, kept), win.bottom, win.top)
+export function foldIntoWindow(midi: number, win: PitchWindow, near: number = (win.bottom + win.top) / 2, kept?: number | null, from?: number | null): number {
+  return clamp(midi + 12 * octaveShift(midi, near, kept, from), win.bottom, win.top)
 }
 
 /** One moment of the singer's pitch as it was drawn; `midi` null = nothing was heard. */
@@ -328,26 +342,47 @@ function firstIndexAtOrAfter(notes: readonly ChartNote[], time: number): number 
   return lo
 }
 
+/** What the dot is drawn by: a note to sing, or one of the app's own (`cue`). */
+interface DotTarget {
+  item: { time: number; duration: number; midi: number }
+  cue: boolean
+}
+
+/** The note or cue that sounds at `t`, else the one nearest in time. `notes` in order of time. */
+function targetAt(notes: readonly ChartNote[], cues: readonly VoiceCue[], t: number): DotTarget | undefined {
+  let best: DotTarget | undefined
+  let bestDistance = Number.POSITIVE_INFINITY
+  const consider = (item: DotTarget['item'] | undefined, cue: boolean) => {
+    if (!item) return
+    const d = distanceInTime(item, t)
+    if (d < bestDistance) {
+      best = { item, cue }
+      bestDistance = d
+    }
+  }
+  const i = firstIndexAtOrAfter(notes, t)
+  consider(notes[i - 1], false)
+  consider(notes[i], false)
+  for (const c of cues) consider(c, true)
+  return best
+}
+
 /**
  * The pitch the dot is folded towards at `t`: of the note or cue that sounds then, else of the one
  * nearest in time. Undefined on a chart with nothing in it. `notes` in order of time.
  */
 export function foldTarget(notes: readonly ChartNote[], cues: readonly VoiceCue[], t: number): number | undefined {
-  let best: { midi: number } | undefined
-  let bestDistance = Number.POSITIVE_INFINITY
-  const consider = (item: { time: number; duration: number; midi: number } | undefined) => {
-    if (!item) return
-    const d = distanceInTime(item, t)
-    if (d < bestDistance) {
-      best = item
-      bestDistance = d
-    }
-  }
-  const i = firstIndexAtOrAfter(notes, t)
-  consider(notes[i - 1])
-  consider(notes[i])
-  for (const c of cues) consider(c)
-  return best?.midi
+  return targetAt(notes, cues, t)?.item.midi
+}
+
+/**
+ * Whether the dot has left the singer's turn on its way from `from` to `to`: one of the two is the
+ * app's own note, or a line begins or the app sings between them. The scorer asks for the octave of
+ * the note before only within a turn (`VoiceTracker`, `offOctave`), with the same breaks, and what it
+ * counts the dot must not draw an octave away from its bar.
+ */
+function leavesTurn(from: DotTarget, to: DotTarget, breaks: readonly number[]): boolean {
+  return from.cue || to.cue || breaksLine(from.item, to.item, breaks)
 }
 
 export interface VoiceLanesState {
@@ -400,6 +435,8 @@ interface ChartFacts {
   call: number[]
   /** Slides: the ids of the notes a glide is drawn to from the note before. */
   glideTo: Set<number>
+  /** Where a turn of the singer's ends: the start of each line and of each of the app's own notes. */
+  turnBreaks: number[]
 }
 
 function factsOf(chart: Chart, notes: ChartNote[], voice: VoiceChart): ChartFacts {
@@ -408,7 +445,8 @@ function factsOf(chart: Chart, notes: ChartNote[], voice: VoiceChart): ChartFact
   const calls = captions.filter((c) => c.text === 'Listen')
   const call = cues.map((c) => calls.findIndex((k) => c.time >= k.time - EPS && c.time < k.end))
   const glideTo = new Set(voice.glide ? glidePairs(notes, voice.lineStarts).map(([, to]) => to.id) : [])
-  return { chart, notes, cues, captions, call, glideTo }
+  const turnBreaks = [...voice.lineStarts, ...cues.map((c) => c.time)]
+  return { chart, notes, cues, captions, call, glideTo, turnBreaks }
 }
 
 /** Canvas renderer for a sung chart: pitch as height, notes as bars that move right to left, the voice as a dot on the line. */
@@ -421,6 +459,11 @@ export class VoiceLanesRenderer {
   private readonly trail: TrailPoint[] = []
   /** Whole octaves the dot was last moved by (see `octaveShift`); null until a voice is heard. */
   private octave: number | null = null
+  /** The note the dot is drawn by, and the one it was drawn by before that: an octave jump is known by the two. */
+  private target: number | null = null
+  private targetBefore: number | null = null
+  /** The note or cue itself that the dot was last drawn by: a new turn is known by it (see `leavesTurn`). */
+  private drawnBy: DotTarget | null = null
   /** Song time of the frame before, to notice the song starting again. */
   private lastTime = 0
 
@@ -436,6 +479,14 @@ export class VoiceLanesRenderer {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
     this.ctx = canvas.getContext('2d')!
+  }
+
+  /** Nothing is known of the voice any more: its octave, and the notes it was drawn by. */
+  private forgetVoice(): void {
+    this.octave = null
+    this.target = null
+    this.targetBefore = null
+    this.drawnBy = null
   }
 
   resize(): void {
@@ -456,12 +507,12 @@ export class VoiceLanesRenderer {
     if (W <= 0 || H <= 0 || !voice) return
     if (!this.facts || this.facts.chart !== s.chart || this.facts.notes !== s.notes) {
       this.facts = factsOf(s.chart, s.notes, voice)
-      this.octave = null
+      this.forgetVoice()
     }
     // The song went back (a restart, a loop coming round): whoever sings next is heard afresh.
-    if (s.songTime < this.lastTime - 1e-3) this.octave = null
+    if (s.songTime < this.lastTime - 1e-3) this.forgetVoice()
     this.lastTime = s.songTime
-    const { cues, captions, call, glideTo } = this.facts
+    const { cues, captions, call, glideTo, turnBreaks } = this.facts
     const l = laneLayout(W, H, voice, s.visibleSeconds)
     const short = H < 420
     const narrow = W < 520
@@ -680,9 +731,20 @@ export class VoiceLanesRenderer {
     // the app sings its call: what a bare phone hears then is its own speaker (see `callSounding`).
     const hushed = !!voice.hideAnswers && s.playing !== false && callSounding(cues, s.songTime, s.lag)
     const heard = hushed ? null : s.detectedMidi
-    const target = foldTarget(s.notes, cues, s.songTime) ?? (l.win.bottom + l.win.top) / 2
-    if (heard !== null) this.octave = octaveShift(heard, target, this.octave)
-    const sung = heard === null ? null : foldIntoWindow(heard, l.win, target, this.octave)
+    const by = targetAt(s.notes, cues, s.songTime)
+    const target = by?.item.midi ?? (l.win.bottom + l.win.top) / 2
+    // A new turn: nothing is asked of the octave across it, so there is no note before to hold the dot by.
+    if (by && this.drawnBy && by.item !== this.drawnBy.item && leavesTurn(this.drawnBy, by, turnBreaks)) {
+      this.target = target
+      this.targetBefore = null
+    }
+    this.drawnBy = by ?? null
+    if (target !== this.target) {
+      this.targetBefore = this.target
+      this.target = target
+    }
+    if (heard !== null) this.octave = octaveShift(heard, target, this.octave, this.targetBefore)
+    const sung = heard === null ? null : foldIntoWindow(heard, l.win, target, this.octave, this.targetBefore)
     extendTrail(this.trail, s.songTime, sung)
     ctx.strokeStyle = ACCENT
     ctx.lineWidth = 3

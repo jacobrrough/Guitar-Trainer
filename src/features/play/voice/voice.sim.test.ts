@@ -369,6 +369,30 @@ describe('singing that must score', () => {
     }
   })
 
+  it('long notes that are to be held, sung with a breath in the middle of each: every note counts and none is perfect', () => {
+    // "Hold a note steady" asks for a note on one breath. Sung in two halves with 0.4 s between them it
+    // is still the note (most of it was sung), and it was not held: counted, and not a clean round,
+    // exactly as when the note is let go that much before its end.
+    const p = pieces().held
+    for (const sampleRate of rates(0)) {
+      const halves: SungNote[] = p.notes.flatMap((n) => {
+        const half = (n.duration - 0.4) / 2
+        return [
+          { time: n.time, duration: half, midi: n.midi },
+          { time: n.time + half + 0.4, duration: half, midi: n.midi },
+        ]
+      })
+      const broken = score(p, take(p, sampleRate, {}, halves), sampleRate)
+      expect(hits(broken), told(broken, sampleRate)).toBe(p.notes.length)
+      expect(broken.summary.perfects, told(broken, sampleRate)).toBe(0)
+      expect(coach(broken)).toBeCloseTo(0.8)
+      expect(coach(broken)).toBeLessThan(CLEAN)
+      // The same notes on one breath are perfect, every one.
+      const unbroken = score(p, take(p, sampleRate), sampleRate)
+      expect(unbroken.summary.perfects, told(unbroken, sampleRate)).toBe(p.notes.length)
+    }
+  })
+
   it('two passes of a looped section both count in full', () => {
     const p = tune('Ode to Joy', ODE, 100, IN_TUNE)
     const beat = 0.6

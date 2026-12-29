@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react'
 import { voiceEnabled } from '../../app/features'
 import { isIOS } from '../../app/platform'
+import { useSettings } from '../../app/settings'
 import { Button, Card } from '../../components/ui'
-import { exportTrainingData, resetTrainingData } from '../../training/store'
-import { exportFileName, formatError, importStatusText, pickBackup, restoreBackup, type PickedBackup } from './dataSection'
+import { activeInstrument } from '../../training/instruments'
+import { exportTrainingData } from '../../training/store'
+import { exportFileName, formatError, importStatusText, pickBackup, resetAndSay, restoreAndSay, type PickedBackup } from './dataSection'
 import { ImportConfirm } from './ImportConfirm'
 import {
   RESET_SCOPES,
@@ -11,9 +13,7 @@ import {
   exportNote,
   importFlow,
   importNote,
-  resetDone,
   resetLabel,
-  resetSide,
   resetWarning,
   type ExportOutcome,
   type ImportEvent,
@@ -30,6 +30,9 @@ import {
  */
 export function DataSection() {
   const voiceOn = voiceEnabled()
+  // The side on screen. A reset or an import that takes the singer away while it is the singing side
+  // ends on the singing set-up, and the line this card would have shown is said there.
+  const showing = activeInstrument(useSettings())
   const [busy, setBusy] = useState(false)
   // The reset waiting for a yes. With the singing side off there is one reset and it names no side.
   const [confirming, setConfirming] = useState<{ scope?: ResetScope } | null>(null)
@@ -95,7 +98,7 @@ export function DataSection() {
     const next = importFlow(importing, event)
     setImporting(next.state)
     const picked = next.importFile
-    if (picked) void run(async () => importStatusText(await restoreBackup(await picked.file.text())))
+    if (picked) void run(async () => importStatusText(await restoreAndSay(await picked.file.text(), picked.backup, showing)))
   }
 
   // With two instruments the question depends on what the file holds, so the file is looked at first.
@@ -109,10 +112,7 @@ export function DataSection() {
   const doReset = () => {
     const scope = confirming?.scope
     setConfirming(null)
-    void run(async () => {
-      await resetTrainingData(resetSide(scope))
-      return resetDone(scope)
-    })
+    void run(() => resetAndSay(scope, showing))
   }
 
   return (

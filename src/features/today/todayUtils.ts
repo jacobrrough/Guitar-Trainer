@@ -1,4 +1,5 @@
 import { levelIndex, VOICE_LEVELS } from '../../songs/vocal'
+import { PLAIN_STAGE_NAMES } from '../../training/constants'
 import { instrumentOfBlockId, instrumentOfSkillId, skillById, type InstrumentId } from '../../training/instruments'
 import { stepWithin } from '../../training/learner'
 import type { Attempt, AttemptResult, Block, BlockKind, Goal, Profile, Recommendation, SessionRecord, SkillDef } from '../../training/types'
@@ -173,9 +174,16 @@ export function timingWords(ms: number | null): string {
   return ms > 0 ? 'a little behind the click' : 'a little ahead of the click'
 }
 
-const SIMPLE_BANDS: Record<string, string> = { new: 'New', learning: 'Learning', developing: 'Solid', solid: 'Strong', mastered: 'Mastered' }
+/**
+ * The stage of a skill in plain words. The skill map and the result card of a block both ask here, and
+ * the names come from the one table the training layer keeps (`PLAIN_STAGE_NAMES`), which a singer's
+ * milestone reads too: a stage has one name wherever it is shown. With a table of its own here, the
+ * milestone once said "Solid" for the stage this function calls "Strong".
+ * A band the table does not know is shown by its own name.
+ */
 export function simpleBandLabel(band: string): string {
-  return SIMPLE_BANDS[band] ?? bandLabel(band)
+  const names: Record<string, string | undefined> = PLAIN_STAGE_NAMES
+  return names[band] ?? bandLabel(band)
 }
 
 const REASON_WORDS: Record<string, string> = {

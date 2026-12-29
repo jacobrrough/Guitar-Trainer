@@ -7,6 +7,7 @@ import type { HeardFrame } from '../../features/play/simulate'
 import { hearVoice, scoreVoiceHeard, simulateVoice } from '../../features/play/voice/simulateVoice'
 import { sing, type SingOptions } from '../../features/play/voice/virtualSinger.testutil'
 import { attemptPerformance } from '../../training/performance'
+import type { AttemptResult } from '../../training/types'
 import { arrange, songKey } from './arrange'
 import { VOCAL_SONGS } from './index'
 import { renderGuideTrack, renderScoredTrack } from './render'
@@ -59,6 +60,8 @@ interface Outcome {
   coverage: number
   /** What the player would do with the run: 'counted', or 'unscored' when the app heard nobody sing. */
   verdict: string
+  /** What the Coach reads "the key sits too high" from: the top notes sung under themselves, beside how the notes under the top went. */
+  voice: NonNullable<AttemptResult['voice']>
 }
 
 const CASES = VOCAL_SONGS.flatMap((song, s) => VOICES.map((voice, v) => [song.id, voice.name, RATES[(s + v) % 2], song, voice] as const))
@@ -135,7 +138,8 @@ describe.each(PLAYED)('%s sung by %s at %i Hz', (_id, _name, rate, song: VocalSo
       takes.set(key, heard)
     }
     const { summary, result } = scoreVoiceHeard(chart, chart.notes, heard, LEAD + seconds, { sampleRate: rate, micLead: LEAD })
-    return { acc: attemptPerformance(result).acc, hits: summary.perfects + summary.goods, total: summary.total, coverage: result.coverage, verdict: runVerdict(summary, result) }
+    if (!result.voice) throw new Error('a sung run reports its voice numbers')
+    return { acc: attemptPerformance(result).acc, hits: summary.perfects + summary.goods, total: summary.total, coverage: result.coverage, verdict: runVerdict(summary, result), voice: result.voice }
   }
 
   it('has the song in a key that fits the range', () => {
@@ -151,6 +155,10 @@ describe.each(PLAYED)('%s sung by %s at %i Hz', (_id, _name, rate, song: VocalSo
     expect(sung.total).toBe(arrange(song, { shift, level }).notes.length)
     expect(sung.verdict).toBe('counted')
     expect(sung.acc, `${sung.hits} of ${sung.total} notes`).toBeGreaterThanOrEqual(CLEAN)
+    // Every note is either at the top of the song or under it, and a song sung in tune did not sit high.
+    expect(sung.voice.topTotal! + sung.voice.restTotal!).toBe(sung.total)
+    expect(sung.voice.restTotal).toBeGreaterThan(0)
+    expect(sung.voice.topMissed).toBeLessThan(2)
   }, 120_000)
 
   if (song.id === 'sing-hot-cross-buns') {
@@ -174,6 +182,11 @@ describe.each(PLAYED)('%s sung by %s at %i Hz', (_id, _name, rate, song: VocalSo
     expect(flat.coverage).toBeGreaterThanOrEqual(HEARD)
     expect(flat.acc, `${flat.hits} of ${flat.total} notes`).toBeLessThan(0.5)
     expect(flat.hits, `${flat.hits} of ${flat.total} notes`).toBeLessThan(flat.total / 2)
+    // Flat on every note is not a key that sits too high. The top notes did come out low, and so did
+    // the notes under them: the result says both, so the Coach can tell this from a song that is too high.
+    const { topMissed, restTotal, restMissed } = flat.voice
+    expect(topMissed).toBeGreaterThan(0)
+    expect(restMissed! / restTotal!, `${restMissed} of the ${restTotal} notes under the top`).toBeGreaterThanOrEqual(0.5)
   }, 120_000)
 
   it.each([0, 2, 5])('one note held all the way through level %i is never a clean round, and less than half the song unless the song sits on that note', (level) => {
@@ -194,6 +207,9 @@ describe.each(PLAYED)('%s sung by %s at %i Hz', (_id, _name, rate, song: VocalSo
     // instead of being handed a run full of misses.
     expect(nobody.coverage).toBeLessThan(0.05)
     expect(nobody.verdict).toBe('unscored')
+    // Top notes that were not heard are not top notes sung low: nothing here says "too high".
+    expect(nobody.voice.topMissed).toBe(0)
+    expect(nobody.voice.topTotal).toBeGreaterThan(0)
   }, 120_000)
 
   if (song.id === 'sing-jingle-bells') {

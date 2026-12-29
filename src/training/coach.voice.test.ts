@@ -42,16 +42,16 @@ import {
   updatePrefs,
   type FirstStepsSetup,
 } from './coach'
-import { DRILL_REV, UNLOCK_RATING, VOICE_TEST_PASS } from './constants'
+import { DRILL_REV, PLACEMENT_PASS_MIN_RATING, UNLOCK_RATING, VOICE_TEST_PASS } from './constants'
 import { exerciseParams } from './exercises'
 import { skillById, skillsFor } from './instruments'
 import { listMilestones } from './milestoneStore'
-import { fitSongPasses, maxStepFor } from './planner'
+import { fitSongPasses, maxStepFor, planPlayingMinutes, songPassSeconds } from './planner'
 import { SKILLS } from './skills'
 import { getSession, listTests, loadLearnerModel, loadProfile, peekProfile, recentAttempts, resetTrainingData, saveProfile, saveSession } from './store'
 import { completeTestBlock, saveFinishedTest } from './testBlocks'
 import type { AttemptResult, Block, ExerciseBlock, ExerciseParams, Profile, SessionRecord, SkillState, SongBlock, SongItemState, SongSummary, TestBlock, TestTask, VoiceRange } from './types'
-import { GENTLE_DAY_LINE, MOVED_DOWN, VOICE_CHECK_HEARD_ITSELF, VOICE_ONLY_WEEKLY_CHECK, lowerKeyNudge, voiceCheckOptions, voiceIsSetUp } from './voicePlan'
+import { GENTLE_DAY_LINE, MOVED_DOWN, VOICE_CHECK_HEARD_ITSELF, VOICE_ONLY_WEEKLY_CHECK, lowerKeyNudge, satHigh, voiceCheckOptions, voiceIsSetUp } from './voicePlan'
 import { loadVoiceProfile, saveVoiceRange, setKeyNudge } from './voiceProfile'
 
 // The guitar wizard also installs the bundled guitar songs, which renders audio. Not what is tested here.
@@ -328,9 +328,12 @@ describe('the singing set-up', () => {
     }
   })
 
-  it('starts a singer who has sung before with "Match a note" at the unlock line on its second step, so the next skills are open on day one', async () => {
+  it('starts a singer who has sung before with "Match a note" above the unlock line on its second step, so the next skills are open on day one', async () => {
     await singer('played')
-    expect(await db.skillStates.get('voice.pitch.match')).toMatchObject({ rating: UNLOCK_RATING, step: 1, attempts: 0 })
+    // With room above the line, as a passed starting check gives on the guitar: seeded exactly on it,
+    // the first round that was not clean closed everything the set-up had just opened.
+    expect(PLACEMENT_PASS_MIN_RATING).toBeGreaterThan(UNLOCK_RATING)
+    expect(await db.skillStates.get('voice.pitch.match')).toMatchObject({ rating: PLACEMENT_PASS_MIN_RATING, step: 1, attempts: 0 })
     expect((await db.skillStates.toArray()).map((s) => s.skillId)).toEqual(['voice.pitch.match'])
     const day = await voiceDay()
     const focus = blockOf(day, 'focus')
@@ -354,7 +357,7 @@ describe('the singing set-up', () => {
     const left = await completeFirstSteps(at + 60_000, 'voice')
     expect(left.id).toBe(2)
     expect(left.firstStepsDoneAt).toBe(at + 60_000)
-    expect(await db.skillStates.get('voice.pitch.match')).toMatchObject({ rating: UNLOCK_RATING, step: 1 })
+    expect(await db.skillStates.get('voice.pitch.match')).toMatchObject({ rating: PLACEMENT_PASS_MIN_RATING, step: 1 })
 
     // Further than the starting point already: nothing is taken away.
     await resetTrainingData()
@@ -369,7 +372,7 @@ describe('the singing set-up', () => {
     await singer('new')
     await db.skillStates.put(skillState('voice.pitch.match', 31, { step: 0, attempts: 4 }))
     await completeFirstSteps(at + 60_000, 'voice')
-    expect(await db.skillStates.get('voice.pitch.match')).toMatchObject({ rating: UNLOCK_RATING, step: 1, attempts: 4 })
+    expect(await db.skillStates.get('voice.pitch.match')).toMatchObject({ rating: PLACEMENT_PASS_MIN_RATING, step: 1, attempts: 4 })
   })
 
   it('restarting the guitar course keeps every singing row', async () => {
@@ -729,30 +732,49 @@ describe('tempos an earlier version stored for the guitar', () => {
 })
 
 describe('the plan of a singer', () => {
-  it('lasts 10, 20 or 30 minutes and always opens with a warm-up; 45 is the 30-minute day and "quick" the shortest one', async () => {
-    for (const [asked, minutes] of [
-      [10, 10],
-      [20, 20],
-      [30, 30],
-      [45, 30],
-    ] as const) {
+  it('always opens with a warm-up and says how long it really lasts; 45 is the 30-minute day and "quick" the shortest one', async () => {
+    const shown: Record<number, number> = {}
+    for (const asked of [10, 20, 30, 45] as const) {
       await resetTrainingData()
       await singer('played', SMALL, asked)
       const day = await voiceDay()
-      expect(day.plan.minutes, `${asked}`).toBe(minutes)
+      shown[asked] = day.plan.minutes
       expect(day.plan.blocks[0].kind, `${asked}`).toBe('warmup')
-      // A round is at most eight bars: a voice needs its rests.
-      for (const b of exercisesOf(day)) expect(b.params.bars, `${asked} ${b.skillId}`).toBeLessThanOrEqual(8)
+      // A round is eight bars: a voice needs its rests, and a shorter round can be a single note.
+      for (const b of exercisesOf(day)) expect(b.params.bars, `${asked} ${b.skillId}`).toBe(8)
+      // The minutes of the plan are the minutes it takes to sing, to within the rounding of each block,
+      // and never more than the day that was asked for. (It used to say 30 over a day of seventeen.)
+      const sung = planPlayingMinutes(day.plan, await songSummaries('voice'), skillsFor('voice'))
+      expect(day.plan.minutes, `${asked}`).toBe(day.plan.blocks.reduce((sum, b) => sum + b.minutes, 0))
+      expect(Math.abs(day.plan.minutes - sung), `${asked}`).toBeLessThanOrEqual(day.plan.blocks.length / 2)
+      expect(day.plan.minutes, `${asked}`).toBeLessThanOrEqual(Math.min(asked, 30))
     }
+    // A longer day is a longer plan, and 45 is the 30-minute day.
+    expect(shown[10]).toBeLessThan(shown[20])
+    expect(shown[20]).toBeLessThan(shown[30])
+    expect(shown[45]).toBe(shown[30])
     // The profile still says 45: a quick day is the shortest one, warm-up included, and not one exercise alone.
     const quick = await voiceDay(NOW, { forceNew: true, quick: true })
-    expect(quick.plan.minutes).toBe(10)
-    expect(quick.plan.blocks.slice(0, 2).map((b) => [b.kind, b.minutes])).toEqual([
-      ['warmup', 2],
-      ['focus', 4],
-    ])
-    expect(songsOf(quick).reduce((sum, b) => sum + b.minutes, 0)).toBe(4)
+    expect(quick.plan.minutes).toBe(shown[10])
+    expect(quick.plan.blocks.slice(0, 2).map((b) => b.kind)).toEqual(['warmup', 'focus'])
+    expect(songsOf(quick).length).toBeGreaterThan(0)
     expect(quick.plan.explanation.join(' ')).not.toMatch(/Quick session/)
+  })
+
+  it('never plans a sung round under 8 bars: on a ten-minute day with the weekly check the main exercise gets fewer rounds, not shorter ones', async () => {
+    await singer('played', OCTAVE, 10)
+    await saveProfile({ ...(await loadProfile('voice')), placementDoneAt: at - 40 * DAY, sessionsSinceTest: 5, lastSessionDate: '2026-11-08', pinnedSkillId: 'voice.pitch.hold' })
+    await db.skillStates.put(skillState('voice.pitch.hold', 55, { step: 2 }))
+    const day = await voiceDay()
+    expect(testsOf(day).map((b) => b.test)).toEqual(['checkpoint'])
+    const focus = blockOf(day, 'focus')
+    // One minute is left for it. It used to be three rounds of 4 bars: one 8-beat note a round, and one
+    // missed note moved the rating by seven points.
+    expect(focus).toMatchObject({ skillId: 'voice.pitch.hold', reps: 2, params: { bars: 8, step: 2 } })
+    for (const b of exercisesOf(day)) {
+      expect(b.params.bars, b.kind).toBe(8)
+      expect(exerciseForBlock(b, undefined, OCTAVE).chart.notes.length, b.kind).toBeGreaterThanOrEqual(2)
+    }
   })
 
   it('builds on what the singing lessons taught, and never on the lessons of the other course', async () => {
@@ -855,15 +877,22 @@ describe('the plan of a singer', () => {
     const durations = levelDurations(vocalSong('sing-saints')!)
     // An echo level lasts about twice the tune, so it is sung fewer times in the same minutes.
     expect(durations[0]).toBeGreaterThan(durations[2] * 1.5)
-    expect(echo.passes).toBe(fitSongPasses(echo.minutes, { duration: durations[0], bpm: buns.bpm }, 1))
-    expect(echo.passes).toBeLessThan(fitSongPasses(echo.minutes, { duration: durations[2], bpm: buns.bpm }, 1))
+    // Three songs share the seven minutes a twenty-minute day has for them: the first gets three.
+    const share = 3
+    expect(songsOf(await voiceDay())).toHaveLength(3)
+    expect(echo.passes).toBe(fitSongPasses(share, { duration: durations[0], bpm: buns.bpm }, 1))
+    expect(echo.passes).toBeLessThan(fitSongPasses(share, { duration: durations[2], bpm: buns.bpm }, 1))
+    // The block says what those passes take, not what was set aside for them.
+    const takes = (passes: number, level: number) => Math.max(1, Math.round((passes * songPassSeconds({ duration: durations[level], bpm: buns.bpm }, 1)) / 60))
+    expect(echo.minutes).toBe(takes(echo.passes!, 0))
 
     await db.songItems.put(item(2, { lastAt: at - DAY + 1 }))
     const tune = songsOf(await voiceDay(NOW, { forceNew: true }))[0]
-    expect(tune).toMatchObject({ songId: buns.id, level: 2, speed: 1, minutes: echo.minutes })
+    expect(tune).toMatchObject({ songId: buns.id, level: 2, speed: 1 })
     expect(tune.loopBars).toBeUndefined()
-    expect(tune.passes).toBe(fitSongPasses(tune.minutes, { duration: durations[2], bpm: buns.bpm }, 1))
+    expect(tune.passes).toBe(fitSongPasses(share, { duration: durations[2], bpm: buns.bpm }, 1))
     expect(tune.passes).toBeGreaterThan(echo.passes!)
+    expect(tune.minutes).toBe(takes(tune.passes!, 2))
   })
 
   it('keeps a comeback day at the one speed too, and gives a singer who knows one skill more than its warm-up', async () => {
@@ -1460,6 +1489,26 @@ describe('the weekly check of a singer', () => {
     expect(testsOf(await voiceDay(week)).map((b) => b.test)).toEqual(['checkpoint'])
   })
 
+  it('passed with every note only just in tune, leaves the next day at least as quick as the check was: a check that went well never makes an exercise easier', async () => {
+    await dueSinger()
+    // "Step up and down" has been brought to 80 by practice, and is the exercise the check asks for.
+    await db.skillStates.put(skillState('voice.pitch.steps', 55, { tempoCeiling: 80 }))
+    const [task] = await checkTasks('voice.pitch.steps')
+    expect(task.instructions).toBe('Sing Step up and down at 80 bpm.')
+    const result = sung({ perfects: 1, goods: 9, total: 10, playedTempo: 80, targetTempo: 80 })
+    expect(evaluateTask(task, result)).toBe(true)
+    const record = await saveFinishedTest('checkpoint', [task], [{ taskId: task.id, attempt: attemptForTask(task, result, neverSynced, at, 'voice'), passed: true }], at, 'voice')
+    expect(record.report.headline).toBe('Check: 1 of 1 done well')
+    // It used to fall to 64 (eight tenths of 80), and the next day's block to 67.
+    expect((await db.skillStates.get('voice.pitch.steps'))?.tempoCeiling).toBe(80)
+    await updatePrefs({ pinnedSkillId: 'voice.pitch.steps' }, 'voice')
+    const tomorrow = new Date(at + DAY)
+    vi.setSystemTime(tomorrow)
+    const focus = blockOf(await voiceDay(tomorrow), 'focus')
+    expect(focus.skillId).toBe('voice.pitch.steps')
+    expect(focus.tempo).toBeGreaterThanOrEqual(80)
+  })
+
   it('is written down in a singer\'s words, and a guitar check in the guitar\'s as before', async () => {
     await guitarist()
     await dueSinger()
@@ -1698,10 +1747,17 @@ describe('the weekly check of a singer', () => {
 })
 
 describe('a song that sits too high', () => {
-  /** Half the notes, with the top ones missed low: a hard run, for a reason the key can cure. */
-  const high = (now: number) => ({ result: sung({ perfects: 9, goods: 0, misses: 8, total: 17, voice: { medianCents: -30, topMissed: 3 } }), now })
+  /**
+   * Half the notes, with the top ones missed low and most of the notes under them sung: a hard run, for
+   * a reason the key can cure. The numbers are made by hand, as the tracker would report a tune whose
+   * top three semitones hold 5 of its 17 notes: 4 of those came out low, and 4 of the 12 under them were missed.
+   */
+  const high = (now: number) => ({ result: sung({ perfects: 9, goods: 0, misses: 8, total: 17, voice: { medianCents: -30, topMissed: 4, topTotal: 5, restTotal: 12, restMissed: 4 } }), now })
   /** As hard, but the top notes were fine: the level is what is too much. */
-  const hard = (now: number) => ({ result: sung({ perfects: 9, goods: 0, misses: 8, total: 17, voice: { medianCents: -5, topMissed: 0 } }), now })
+  const hard = (now: number) => ({ result: sung({ perfects: 9, goods: 0, misses: 8, total: 17, voice: { medianCents: -5, topMissed: 0, topTotal: 5, restTotal: 12, restMissed: 8 } }), now })
+  /** A run of 17 notes with these numbers from the tracker; the misses are those the numbers name, and at least `misses`. */
+  const reported = (voice: { topMissed: number; topTotal: number; restTotal: number; restMissed: number }, misses = voice.topMissed + voice.restMissed) =>
+    sung({ perfects: 17 - misses, goods: 0, misses, total: 17, voice: { medianCents: -20, ...voice } })
 
   /** Every other song the Coach offers was sung since, so the song under test is the song of the next day. */
   async function makeItTheNextSong(songId: number): Promise<void> {
@@ -1712,6 +1768,101 @@ describe('a song that sits too high', () => {
   }
   const nudgeOf = async (id: string) => (await loadVoiceProfile()).keyNudge?.[id]
   const tomorrow = new Date(at + DAY)
+
+  it('reads a run as too high only when the top came out low and the notes under it did not go the same way', () => {
+    const run = (topMissed: number, topTotal: number, restTotal: number, restMissed: number) => ({ voice: { medianCents: -20, topMissed, topTotal, restTotal, restMissed } })
+    // The top alone was low: 4 of 5, with 1 of 12 missed under it.
+    expect(satHigh(run(4, 5, 12, 1))).toBe(true)
+    expect(satHigh(high(at).result)).toBe(true)
+    // Two low top notes are still the least it takes.
+    expect(satHigh(run(2, 5, 12, 0))).toBe(true)
+    expect(satHigh(run(1, 5, 12, 0))).toBe(false)
+    // Hot Cross Buns: 10 of its 17 notes lie in the top three semitones. A tune that is mostly "top" has
+    // nothing to compare the top with, so two flat notes anywhere in it used to read as "sat high".
+    expect(satHigh(run(2, 10, 7, 0))).toBe(false)
+    expect(satHigh(run(8, 10, 7, 0))).toBe(false)
+    // Half and half is not "mostly top": there is as much to compare with as there is top.
+    expect(satHigh(run(4, 6, 6, 0))).toBe(true)
+    // Flat on every note: the top was low and so was everything else. The level is too hard, not the key too high.
+    expect(satHigh(run(5, 5, 12, 12))).toBe(false)
+    expect(satHigh(run(5, 5, 12, 6))).toBe(false)
+    // A singer whose misses do not depend on height: two of five low at the top, five of twelve missed below.
+    expect(satHigh(run(2, 5, 12, 5))).toBe(false)
+    // Low at the top only a little more often than misses below: not clearly the top.
+    expect(satHigh(run(2, 5, 12, 3))).toBe(false)
+    expect(satHigh(run(3, 5, 12, 4))).toBe(true)
+    // Nothing settled under the top, or nothing at the top: nothing to say.
+    expect(satHigh(run(3, 3, 0, 0))).toBe(false)
+    expect(satHigh(run(0, 0, 12, 0))).toBe(false)
+    // A run stored before the tracker reported the three new numbers has nothing to compare its top with.
+    expect(satHigh({ voice: { medianCents: -30, topMissed: 9 } })).toBe(false)
+    expect(satHigh({ voice: { medianCents: -30, topMissed: 9, topTotal: 10 } })).toBe(false)
+    expect(satHigh({})).toBe(false)
+    // Numbers that are no counts are read as nothing, never as "too high".
+    expect(satHigh(run(4, Number.NaN, 12, 1))).toBe(false)
+    expect(satHigh(run(4, 5, 12, Number.NaN))).toBe(false)
+  })
+
+  it('holds a run that is exactly a quarter above to the rule as it is written, not to the last digit of two divisions', () => {
+    const run = (topMissed: number, topTotal: number, restTotal: number, restMissed: number) => ({ voice: { medianCents: -20, topMissed, topTotal, restTotal, restMissed } })
+    // Two of three low at the top, five of twelve missed under it: 2/3 is 5/12 and a quarter, exactly.
+    // As fractions the two sides came out 0.6666666666666666 and 0.6666666666666667, and the run was not "high".
+    expect(2 / 3 >= 5 / 12 + 0.25).toBe(false)
+    expect(satHigh(run(2, 3, 12, 5))).toBe(true)
+    expect(satHigh(run(4, 6, 24, 10))).toBe(true)
+    // One note either side it is what it was.
+    expect(satHigh(run(2, 3, 12, 4))).toBe(true)
+    expect(satHigh(run(2, 4, 12, 5))).toBe(false)
+    // Every tune up to 40 top notes and 80 under them, with every count of misses: the rule in whole numbers.
+    let onTheMargin = 0
+    for (let topTotal = 1; topTotal <= 40; topTotal++) {
+      for (let restTotal = topTotal; restTotal <= 80; restTotal++) {
+        for (let topMissed = 2; topMissed <= topTotal; topMissed++) {
+          for (let restMissed = 0; restMissed * 2 < restTotal; restMissed++) {
+            const exact = 4 * topMissed * restTotal >= 4 * restMissed * topTotal + topTotal * restTotal
+            if (4 * topMissed * restTotal === 4 * restMissed * topTotal + topTotal * restTotal) onTheMargin++
+            if (satHigh(run(topMissed, topTotal, restTotal, restMissed)) !== exact) expect.fail(`${topMissed} of ${topTotal} at the top, ${restMissed} of ${restTotal} under it`)
+          }
+        }
+      }
+    }
+    expect(onTheMargin).toBeGreaterThan(100)
+  })
+
+  it.each([
+    ['flat on every note: the top came out low, and so did everything under it', { topMissed: 5, topTotal: 5, restTotal: 12, restMissed: 12 }, 17],
+    ['a tune that is mostly top notes, as Hot Cross Buns is, with flat notes in it', { topMissed: 6, topTotal: 10, restTotal: 7, restMissed: 2 }, 8],
+    ['not heard at the top: a note that was not heard is not a note sung low', { topMissed: 0, topTotal: 5, restTotal: 12, restMissed: 3 }, 8],
+    ['misses that do not depend on height', { topMissed: 2, topTotal: 5, restTotal: 12, restMissed: 6 }, 9],
+  ])('is left in its key after two rough runs with %s: the level steps back as for any hard song', async (_name, voice, misses) => {
+    await singer('played', SMALL)
+    const song = await vocalSongRecord('sing-hot-cross-buns')
+    await recordSongPlay(song, 2, reported(voice, misses), neverSynced, at)
+    const second = await recordSongPlay(song, 2, reported(voice, misses), neverSynced, at + 300_000)
+    expect(second.keyLowered).toBeFalsy()
+    expect(await nudgeOf('sing-hot-cross-buns')).toBeUndefined()
+    // The two hard runs are held against the level, as they should be: nothing cleared them.
+    expect(second.songItem.lowStreak).toBe(2)
+    expect(second.songItem.keyLoweredAt).toBeUndefined()
+    await makeItTheNextSong(song.id)
+    vi.setSystemTime(tomorrow)
+    const block = songsOf(await voiceDay(tomorrow))[0]
+    expect(block).toMatchObject({ songId: song.id, level: 1 })
+    expect(block.reason).not.toMatch(/sat high/)
+  })
+
+  it('is left in its key by runs stored before the tracker said how the rest of the tune went', async () => {
+    await singer('played', SMALL)
+    const song = await vocalSongRecord('sing-hot-cross-buns')
+    const old = () => sung({ perfects: 9, goods: 0, misses: 8, total: 17, voice: { medianCents: -30, topMissed: 3 } })
+    await recordSongPlay(song, 2, old(), neverSynced, at)
+    const second = await recordSongPlay(song, 2, old(), neverSynced, at + 300_000)
+    expect(second.keyLowered).toBeFalsy()
+    // One old run and one new one are not two runs that sat high either.
+    const third = await recordSongPlay(song, 2, high(at + 600_000).result, neverSynced, at + 600_000)
+    expect(third.keyLowered).toBeFalsy()
+    expect(await nudgeOf('sing-hot-cross-buns')).toBeUndefined()
+  })
 
   it('is moved down a little after two such runs in a row, before the level is taken back', async () => {
     await singer('played', SMALL)
@@ -1765,7 +1916,7 @@ describe('a song that sits too high', () => {
     expect(second.keyLowered).toBeFalsy()
     expect(second.songItem.lowStreak).toBe(2)
     const cards = await backALevel(at + 1_000_000)
-    expect(cards.map((r) => r.title)).toEqual(['Level 3 was hard twice: going back to level 2.'])
+    expect(cards.map((r) => r.title)).toEqual(['"Whole tune" was hard twice: going back to "Echo two lines".'])
     expect(cards[0].action).toMatchObject({ type: 'song', songId: song.id, level: 1 })
   })
 
@@ -1791,7 +1942,7 @@ describe('a song that sits too high', () => {
     await recordSongPlay(song, 2, hard(at).result, neverSynced, at)
     await recordSongPlay(song, 2, hard(at + 300_000).result, neverSynced, at + 300_000)
     const cards = (await coachRecommendations(neverSynced, at + 400_000, 'voice')).filter((r) => r.id === 'song-slow-down')
-    expect(cards.map((r) => r.title)).toEqual(['Level 3 was hard twice: going back to level 2.'])
+    expect(cards.map((r) => r.title)).toEqual(['"Whole tune" was hard twice: going back to "Echo two lines".'])
   })
 
   it('goes back a level instead when the top notes were not the trouble', async () => {
@@ -1806,7 +1957,7 @@ describe('a song that sits too high', () => {
     vi.setSystemTime(tomorrow)
     const block = songsOf(await voiceDay(tomorrow))[0]
     expect(block).toMatchObject({ songId: song.id, level: 1 })
-    expect(block.reason).toMatch(/going back to level 2/)
+    expect(block.reason).toBe('Hot Cross Buns: "Whole tune" was too hard twice in a row, so we are going back to "Echo two lines".')
     expect(block.reason).not.toMatch(/sat high/)
   })
 
@@ -1955,6 +2106,94 @@ describe('a song that sits too high', () => {
   })
 })
 
+describe('a song item that belongs to the other instrument', () => {
+  // Song progress names a song by its row number on the device, and a backup holds no songs. After a
+  // restore on another device a number can name another song: guitar progress on row 13 lands on a
+  // song to sing, and the other way round. A run never carries such an item on.
+  const leftover = (songId: number, level: number, extra: Partial<SongItemState> = {}): SongItemState => ({
+    key: `${songId}:${level}`,
+    songId,
+    level,
+    bestAccuracy: 0.95,
+    lastAt: at - 9 * DAY,
+    ease: 2.6,
+    intervalDays: 12,
+    nextReviewAt: at + 3 * DAY,
+    weakBars: [3],
+    fullSpeedBest: 0.95,
+    lastAccuracy: 0.95,
+    lastSpeed: 1,
+    lowStreak: 0,
+    ...extra,
+  })
+
+  it('a sung run starts a fresh, stamped item where the key holds a guitar item, and the singing Coach sees it', async () => {
+    await singer('played', OCTAVE)
+    const song = await vocalSongRecord('sing-hot-cross-buns')
+    // The guitar's item under this song's number: no stamp, a best run of 95 %, a review date.
+    await db.songItems.put(leftover(song.id, 2))
+    expect(Object.keys((await loadLearnerModel('voice')).songItems)).toEqual([])
+
+    const out = await recordSongPlay(song, 2, sung({ perfects: 12, misses: 5, total: 17 }), neverSynced, at)
+
+    expect(out.counted).toBe(true)
+    const stored = (await db.songItems.get(`${song.id}:2`))!
+    expect(stored).toEqual(out.songItem)
+    // The singer's own run and nothing of the guitar's: it used to keep the 95 %, the review date and no stamp,
+    // so the run went into an item the singing Coach never reads.
+    expect(stored).toMatchObject({ instrument: 'voice', lastAt: at, lastAccuracy: out.attempt.accuracy, bestAccuracy: out.attempt.accuracy, weakBars: [] })
+    expect(stored.bestAccuracy).toBeLessThan(0.95)
+    expect(stored.nextReviewAt).toBeUndefined()
+    expect(stored.intervalDays).toBe(0)
+    expect(Object.keys((await loadLearnerModel('voice')).songItems)).toEqual([`${song.id}:2`])
+    expect(Object.keys((await loadLearnerModel()).songItems)).toEqual([])
+    // A run that does not count leaves the stranger where it is and hands back a fresh item of the singer's.
+    await db.songItems.put(leftover(song.id, 3))
+    const bled = await recordSongPlay(song, 3, sung({ bleed: true }), neverSynced, at + 1000)
+    expect(bled.counted).toBe(false)
+    expect(bled.songItem).toMatchObject({ instrument: 'voice', bestAccuracy: null })
+    expect(await db.songItems.get(`${song.id}:3`)).toEqual(leftover(song.id, 3))
+  })
+
+  it('reads the key of a sung song from the singer\'s own items alone: a guitar item says nothing about when the key was lowered', async () => {
+    await singer('played', SMALL)
+    const song = await vocalSongRecord('sing-hot-cross-buns')
+    const high = () => sung({ perfects: 9, goods: 0, misses: 8, total: 17, voice: { medianCents: -30, topMissed: 4, topTotal: 5, restTotal: 12, restMissed: 4 } })
+    // A stranger on another level that claims the key was lowered a moment from now.
+    await db.songItems.put(leftover(song.id, 4, { keyLoweredAt: at + 10 * DAY }))
+    await recordSongPlay(song, 2, high(), neverSynced, at)
+    const second = await recordSongPlay(song, 2, high(), neverSynced, at + 300_000)
+    expect(second.keyLowered).toBe(true)
+  })
+
+  it('a guitar run starts a fresh item without a stamp where the key holds a singer\'s item', async () => {
+    const { audio, ...demo } = await createDemoSong()
+    const id = await db.songs.add({ ...demo, audioData: await audio.arrayBuffer(), createdAt: 1, updatedAt: 1, bestScores: {}, lastLevel: null, lastSpeed: 1, playCount: 0 })
+    const song = (await db.songs.get(id))!
+    await db.songItems.put(leftover(id, 0, { instrument: 'voice', keyLoweredAt: at - DAY }))
+
+    const out = await recordSongPlay(song, 0, played({ perfects: 12, goods: 0, misses: 8 }), synced, at)
+
+    const stored = (await db.songItems.get(`${id}:0`))!
+    expect(stored).toEqual(out.songItem)
+    expect('instrument' in stored).toBe(false)
+    expect('keyLoweredAt' in stored).toBe(false)
+    expect(stored).toMatchObject({ lastAt: at, bestAccuracy: out.attempt.accuracy })
+    expect(stored.bestAccuracy).toBeLessThan(0.95)
+    expect(stored.nextReviewAt).toBeUndefined()
+    expect(Object.keys((await loadLearnerModel()).songItems)).toEqual([`${id}:0`])
+  })
+
+  it('an item of the song\'s own side is carried on as ever', async () => {
+    await singer('played', OCTAVE)
+    const song = await vocalSongRecord('sing-hot-cross-buns')
+    await db.songItems.put(leftover(song.id, 2, { instrument: 'voice' }))
+    const out = await recordSongPlay(song, 2, sung({ perfects: 12, misses: 5, total: 17 }), neverSynced, at)
+    expect(out.songItem).toMatchObject({ instrument: 'voice', bestAccuracy: 0.95, fullSpeedBest: 0.95, lastAccuracy: out.attempt.accuracy })
+    expect(out.songItem.nextReviewAt).toBeDefined()
+  })
+})
+
 describe('a tight or a tired voice', () => {
   it('"Tight" takes one note off the top of the range, and "Easy" and "OK" change nothing', async () => {
     await singer('played', OCTAVE)
@@ -2077,14 +2316,14 @@ describe('a tight or a tired voice', () => {
     // A new plan on the tired day itself is a gentle one too.
     const sameDay = await voiceDay(NOW, { forceNew: true })
     expect(testsOf(sameDay)).toEqual([])
-    expect(sameDay.plan.minutes).toBe(10)
+    expect(sameDay.plan.minutes).toBeLessThanOrEqual(6)
 
-    // The day after: ten gentle minutes. A check is five minutes of being measured, slides and jumps included.
+    // The day after: a few gentle minutes. A check is five minutes of being measured, slides and jumps included.
     const tomorrow = new Date(at + DAY)
     vi.setSystemTime(tomorrow)
     const gentle = await voiceDay(tomorrow)
     expect(testsOf(gentle)).toEqual([])
-    expect(gentle.plan.minutes).toBe(10)
+    expect(gentle.plan.minutes).toBeLessThanOrEqual(6)
     expect(gentle.plan.explanation.join(' ')).not.toMatch(/check/i)
 
     // It was only put off: the day after that it is back.
@@ -2093,21 +2332,20 @@ describe('a tight or a tired voice', () => {
     expect(testsOf(await voiceDay(later)).map((b) => b.test)).toEqual(['checkpoint'])
   })
 
-  it('plans the day after a tired day short and gentle: ten minutes, and nothing that stretches the voice', async () => {
+  it('plans the day after a tired day short and gentle: a warm-up, one exercise and one song, and nothing that stretches the voice', async () => {
     await singer('played', OCTAVE, 30)
     await updatePrefs({ pinnedSkillId: 'voice.range.slides' }, 'voice')
     await db.skillStates.bulkPut([skillState('voice.range.slides', 55, { step: 1 }), skillState('voice.pitch.hold', 50, { step: 1 }), skillState('voice.pitch.steps', 50, { tempoCeiling: 66 })])
     const usual = await voiceDay()
-    expect(usual.plan.minutes).toBe(30)
+    expect(usual.plan.minutes).toBeGreaterThan(15)
     expect(blockOf(usual, 'focus').skillId).toBe('voice.range.slides')
     await markVoiceTired(usual, at + 600_000)
 
     const tomorrow = new Date(at + DAY)
     vi.setSystemTime(tomorrow)
     const gentle = await voiceDay(tomorrow)
-    expect(gentle.plan.minutes).toBe(10)
-    expect(gentle.plan.blocks[0].kind).toBe('warmup')
-    expect(exercisesOf(gentle).length).toBeGreaterThan(1)
+    expect(gentle.plan.minutes).toBeLessThanOrEqual(6)
+    expect(gentle.plan.blocks.map((b) => b.kind)).toEqual(['warmup', 'focus', 'song'])
     for (const b of exercisesOf(gentle)) expect(voiceSkill(b.skillId).category, b.skillId).not.toBe('range')
     expect(gentle.plan.explanation.join(' ')).toMatch(/tired/)
 
@@ -2115,9 +2353,33 @@ describe('a tight or a tired voice', () => {
     const later = new Date(at + 2 * DAY)
     vi.setSystemTime(later)
     const back = await voiceDay(later)
-    expect(back.plan.minutes).toBe(30)
+    expect(back.plan.minutes).toBe(usual.plan.minutes)
     expect(blockOf(back, 'focus').skillId).toBe('voice.range.slides')
     expect(back.plan.explanation.join(' ')).not.toMatch(/tired/)
+  })
+
+  it('makes the gentle day of a ten-minute singer shorter than their usual day, and every exercise on a ladder one step easier', async () => {
+    // Ten minutes is what the set-up starts everyone on. For them the gentle day used to be the usual
+    // plan, block for block, under "A short, gentle day": the same rounds on the same steps.
+    await singer('played', OCTAVE, 10)
+    await updatePrefs({ pinnedSkillId: 'voice.pitch.hold' }, 'voice')
+    await db.skillStates.bulkPut([skillState('voice.pitch.match', 72, { step: 3 }), skillState('voice.pitch.hold', 55, { step: 2 }), skillState('voice.pitch.steps', 50, { tempoCeiling: 66 })])
+    const usual = await voiceDay()
+    expect(blockOf(usual, 'focus')).toMatchObject({ skillId: 'voice.pitch.hold', params: { step: 2, startStep: 2 } })
+    await markVoiceTired(usual, at + 600_000)
+
+    const tomorrow = new Date(at + DAY)
+    vi.setSystemTime(tomorrow)
+    const gentle = await voiceDay(tomorrow)
+    const rounds = (day: SessionRecord) => exercisesOf(day).reduce((sum, b) => sum + b.reps, 0) + songsOf(day).reduce((sum, b) => sum + (b.passes ?? 1), 0)
+    expect(gentle.plan.minutes).toBeLessThan(usual.plan.minutes)
+    expect(rounds(gentle)).toBeLessThan(rounds(usual))
+    expect(songsOf(gentle).length).toBeLessThan(songsOf(usual).length)
+    // The long hold is 6 beats where it would be 8, and no round is under 8 bars for being few.
+    expect(blockOf(gentle, 'focus')).toMatchObject({ skillId: 'voice.pitch.hold', params: { step: 1, startStep: 1, bars: 8 } })
+    expect(gentle.plan.explanation[0]).toBe(GENTLE_DAY_LINE)
+    // The step the singer has reached is not touched by planning an easier day.
+    expect((await db.skillStates.get('voice.pitch.hold'))?.step).toBe(2)
   })
 })
 
@@ -2174,18 +2436,19 @@ describe('what the Coach writes for a singer', () => {
     }
   })
 
-  it('never speaks of playing or of a guitar, and names a tempo only on an exercise that gets faster', async () => {
+  it('never speaks of playing or of a guitar, names no tempo in numbers, no level of a song by a number, and no goals', async () => {
     const sentences: string[] = []
+    /** What the singing side keeps off every sentence: a tempo in numbers, a numbered level, goals nobody asked a singer for. */
+    const NOT_SAID = /\bbpm\b|\blevel \d|\bgoals?\b/i
     const collect = (day: SessionRecord) => {
       for (const b of day.plan.blocks) {
-        const tempoSkill = isExercise(b) && !voiceSkill(b.skillId).steps
         expect(b.reason, b.id).not.toMatch(NOT_FOR_A_SINGER)
-        if (!tempoSkill) expect(b.reason, b.id).not.toMatch(BPM)
+        expect(b.reason, b.id).not.toMatch(NOT_SAID)
         sentences.push(b.reason)
       }
       for (const line of day.plan.explanation) {
         expect(line).not.toMatch(NOT_FOR_A_SINGER)
-        expect(line).not.toMatch(BPM)
+        expect(line).not.toMatch(NOT_SAID)
         sentences.push(line)
       }
     }
@@ -2220,7 +2483,7 @@ describe('what the Coach writes for a singer', () => {
     const block = voiceBlock('voice.pitch.hold', 'focus', { step: 1, startStep: 1 })
     const session = await storedSession([block], 'voice', '2026-11-12')
     await completeExerciseBlock(session, block, exerciseForBlock(block, undefined, OCTAVE), clean(), neverSynced, at + 3 * DAY)
-    // An exercise that gets faster: its milestone names the tempo, and it was sung, not played.
+    // An exercise that gets faster: its milestone says it was sung cleanly, and names no tempo.
     // Half a point under the next band, and no tempo shown yet: this round earns a band and a tempo.
     await db.skillStates.put(skillState('voice.pitch.steps', 19.5, { tempoCeiling: 0, attempts: 1 }))
     const steps = voiceBlock('voice.pitch.steps', 'second', {}, 1, '2026-11-12')
@@ -2228,14 +2491,16 @@ describe('what the Coach writes for a singer', () => {
     const milestones = await db.milestones.toArray()
     expect(milestones.map((m) => m.type)).toContain('song')
     expect(milestones.map((m) => m.type)).toContain('band')
-    expect(milestones.find((m) => m.key === 'tempo:voice.pitch.steps:60')?.detail).toBe('You sang Step up and down cleanly at 60 bpm.')
+    expect(milestones.find((m) => m.key === 'tempo:voice.pitch.steps:60')).toMatchObject({ title: 'Step up and down: sung cleanly', detail: 'You sang Step up and down cleanly.' })
+    // The song is named with its level as the song page names it, and the stage as the skill map does.
+    expect(milestones.find((m) => m.type === 'song')?.title).toBe('Hot Cross Buns: "Whole tune" done well')
+    expect(milestones.find((m) => m.key === 'band:voice.pitch.steps:1')?.title).toBe('Step up and down: Learning')
     expect(milestones.every((m) => m.instrument === 'voice')).toBe(true)
     for (const m of milestones) {
       expect(`${m.title} ${m.detail}`, m.key).not.toMatch(NOT_FOR_A_SINGER)
-      // Numbers a beginner cannot use: no singer is told a rating or a percentage.
+      // Numbers a beginner cannot use: no singer is told a rating, a percentage or a tempo.
       expect(`${m.title} ${m.detail}`, m.key).not.toMatch(/\b(rating|accuracy)\b|%/i)
-      const skill = m.skillId ? voiceSkill(m.skillId) : undefined
-      if (!skill || skill.steps) expect(`${m.title} ${m.detail}`, m.key).not.toMatch(BPM)
+      expect(`${m.title} ${m.detail}`, m.key).not.toMatch(NOT_SAID)
     }
   })
 })
@@ -2287,10 +2552,11 @@ describe('two weeks of singing beside the guitar', () => {
         expect(line, `day ${offset}`).not.toMatch(NOT_FOR_A_SINGER)
         expect(line, `day ${offset}`).not.toMatch(UNKIND)
         expect(line, `day ${offset}`).not.toMatch(NUMBERS_FOR_EXPERTS)
+        expect(line, `day ${offset}`).not.toMatch(/\bbpm\b|\blevel \d|\bgoals?\b/i)
       }
       if (dayAfterTired) {
         seen.gentle++
-        expect(day.plan.minutes).toBe(10)
+        expect(day.plan.minutes).toBeLessThanOrEqual(6)
         expect(testsOf(day)).toEqual([])
         for (const b of exercisesOf(day)) expect(voiceSkill(b.skillId).category, b.skillId).not.toBe('range')
       }
@@ -2383,7 +2649,8 @@ describe('two weeks of singing beside the guitar', () => {
               ? sung({ perfects: notes, total: notes })
               : luck < 0.75
                 ? sung({ perfects: most, misses: notes - most, total: notes })
-                : sung({ perfects: half, misses: notes - half, total: notes, voice: { medianCents: -30, topMissed: 3 } })
+                : // Three of the four top notes low, and under them more sung than not: the run that says "too high".
+                  sung({ perfects: half, misses: notes - half, total: notes, voice: { medianCents: -30, topMissed: 3, topTotal: 4, restTotal: notes - 4, restMissed: notes - half - 3 } })
           for (let pass = 1; pass < (block.passes ?? 1); pass++) await recordSongPlay(song, block.level, result, neverSynced, tick(), day.id)
           day = (await completeSongBlock(day, block, song, result, neverSynced, tick())).session
         } else {
@@ -2432,6 +2699,9 @@ describe('two weeks of singing beside the guitar', () => {
           expect(`${m.title} ${m.detail}`, m.key).not.toMatch(NOT_FOR_A_SINGER)
           expect(`${m.title} ${m.detail}`, m.key).not.toMatch(UNKIND)
           expect(`${m.title} ${m.detail}`, m.key).not.toMatch(NUMBERS_FOR_EXPERTS)
+          // Nor a tempo in numbers, nor a level of a song by its number.
+          expect(`${m.title} ${m.detail}`, m.key).not.toMatch(BPM)
+          expect(`${m.title} ${m.detail}`, m.key).not.toMatch(/\blevel \d/i)
         } else {
           expect(m.key.startsWith('voice'), m.key).toBe(false)
           expect(m.skillId?.startsWith('voice.') ?? false, m.key).toBe(false)
@@ -2442,6 +2712,8 @@ describe('two weeks of singing beside the guitar', () => {
         expect(`${card.title} ${card.reason}`, card.id).not.toMatch(NOT_FOR_A_SINGER)
         expect(`${card.title} ${card.reason}`, card.id).not.toMatch(UNKIND)
         expect(`${card.title} ${card.reason}`, card.id).not.toMatch(NUMBERS_FOR_EXPERTS)
+        expect(`${card.title} ${card.reason}`, card.id).not.toMatch(BPM)
+        expect(`${card.title} ${card.reason}`, card.id).not.toMatch(/\blevel \d|unlock/i)
         expect(card.id).not.toBe('calibrate')
       }
       expect(await guitarSide(), `day ${offset}: the singer moved a guitar row`).toEqual(guitar)

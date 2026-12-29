@@ -9,7 +9,7 @@ import { updateSettings, useSettings } from './settings'
 import { protectStorage } from './storage'
 import { db } from '../db/db'
 import { onGuitarVoice, retryGuitar } from '../audio/guitar'
-import { VOICE_SETUP_PATH, forTheSinger, setUpDoor, type ShellPlace } from '../features/onboarding/wizardState'
+import { VOICE_SETUP_PATH, forTheSinger, setUpDoor, showsSwitchAbove, type ShellPlace } from '../features/onboarding/wizardState'
 import { refreshRenderedAudio } from '../songs/refresh'
 import { repairStoredCharts } from '../songs/repair'
 import { activeInstrument } from '../training/instruments'
@@ -28,8 +28,13 @@ const NAV = [
 /** A singer's places: the same six, so the phone bar stays as wide, with "My voice" where the guitar has its tuner. */
 const VOICE_NAV = NAV.map((item) => (item.to === '/tuner' ? { to: '/range', label: 'My voice', icon: Mic, end: false } : item))
 
-/** The pages that show the switch above them on a phone: the ones that list what an instrument has. */
-const SWITCH_PAGES = ['/', '/songs', '/progress', '/lessons']
+/**
+ * On the narrowest phones (320 px, where a tab is 53 px wide) "My voice" is wider than "Tuner" was,
+ * and stood 2 px from "Metronome", which is wider than its tab: the two read as one word. A singer's
+ * labels are set a little smaller and closer on a screen narrower than 359 px; from there up they are
+ * the size they always were. The guitar's bar is not touched.
+ */
+const NARROW_VOICE_LABELS = 'max-[359px]:text-[10px] max-[359px]:tracking-tight'
 
 const SIDES: { id: InstrumentId; label: string }[] = [
   { id: 'guitar', label: 'Guitar' },
@@ -171,7 +176,7 @@ export function AppLayout() {
       </aside>
       <main className="flex-1 overflow-y-auto pb-[calc(env(safe-area-inset-bottom)+6rem)] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+1.5rem)] short-landscape:pb-[calc(env(safe-area-inset-bottom)+4rem)] short-landscape:pt-3 md:px-8 md:pb-8 md:pt-6">
         <div className="mx-auto w-full max-w-5xl">
-          {voiceOn && SWITCH_PAGES.includes(location.pathname) && <InstrumentSwitch place="page" instrument={instrument} className="mb-4 max-w-xs" />}
+          {voiceOn && showsSwitchAbove(location.pathname) && <InstrumentSwitch place="page" instrument={instrument} className="mb-4 max-w-xs" />}
           {offerUpdate && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-accent/40 bg-accent/10 px-4 py-2 text-sm" role="status" data-testid="update-ready">
               <span>A new version of Guitar Trainer is ready.</span>
@@ -196,7 +201,11 @@ export function AppLayout() {
             to={to}
             end={end}
             className={({ isActive }) =>
-              cx('flex flex-1 flex-col items-center gap-1 py-2 text-[11px] font-medium short-landscape:py-1.5', isActive ? 'text-amber-200' : 'text-slate-400')
+              cx(
+                'flex flex-1 flex-col items-center gap-1 py-2 text-[11px] font-medium short-landscape:py-1.5',
+                instrument === 'voice' && NARROW_VOICE_LABELS,
+                isActive ? 'text-amber-200' : 'text-slate-400',
+              )
             }
           >
             <Icon className="h-5 w-5" />

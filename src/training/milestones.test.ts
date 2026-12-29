@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { db } from '../db/db'
 import { listMilestones, milestonesSince, recordMilestones } from './milestoneStore'
 import { bandMilestone, skillMilestones, songMilestone, stepMilestone, streakMilestone, tempoMilestone, testMilestone, unlockMilestones } from './milestones'
+import { BAND_THRESHOLDS, PLAIN_STAGE_NAMES } from './constants'
 import { newSkillState } from './learner'
 import { attemptPerformance } from './performance'
 import { SKILLS } from './skills'
@@ -307,15 +308,69 @@ describe('milestones in the words of a singer', () => {
     ...skillMilestones(hold, { ...state(45), step: 0 }, { ...state(52), step: 1 }, NOW, 'voice'),
   ]
 
-  it('nothing is "played", nothing is a rating or a percentage, and only a skill with a tempo names one', () => {
+  it('nothing is "played", nothing is a rating, a percentage or a tempo in numbers, and no level of a song is called by a number', () => {
     expect(sung.every((m) => m !== null)).toBe(true)
     expect(sung).toHaveLength(9)
     for (const m of sung) {
       const text = `${m!.title} ${m!.detail}`
-      expect(text).not.toMatch(/\b(play|played|playing|guitar|strings?|rating|accuracy|wrong|failed|louder)\b|%/i)
-      if (m!.skillId === hold.id) expect(text).not.toMatch(/bpm/i)
+      expect(text).not.toMatch(/\b(play|played|playing|guitar|strings?|rating|accuracy|wrong|failed|louder|bpm|faster|level \d)\b|%/i)
     }
-    expect(tempoMilestone(steps, state(50, 68), state(50, 72), NOW, 'voice')).toMatchObject({ title: 'Step up and down clean at 70 bpm', detail: 'You sang Step up and down cleanly at 70 bpm.' })
+  })
+
+  it('a quicker tempo is told without its number: "clean, and a little quicker", and the first clean tempo as "sung cleanly"', () => {
+    // It used to read "Step up and down clean at 70 bpm": a number the singing side keeps off every other screen.
+    expect(tempoMilestone(steps, state(50, 68), state(50, 72), NOW, 'voice')).toMatchObject({ title: 'Step up and down: clean, and a little quicker', detail: 'You sang Step up and down cleanly, a little quicker than before.', value: 70, key: 'tempo:voice.pitch.steps:70' })
+    // The first one has no "before" to be quicker than.
+    expect(tempoMilestone(steps, null, state(50, 60), NOW, 'voice')).toMatchObject({ title: 'Step up and down: sung cleanly', detail: 'You sang Step up and down cleanly.', value: 60 })
+    expect(tempoMilestone(steps, state(50, 48), state(50, 63), NOW, 'voice')?.title).toBe('Step up and down: sung cleanly')
+    // The guitar's reads as it always did.
+    expect(tempoMilestone(steps, state(50, 68), state(50, 72), NOW)).toMatchObject({ title: 'Step up and down clean at 70 bpm', detail: 'You played Step up and down cleanly at 70 bpm.' })
+  })
+
+  it('names a stage the way the skill map names it in plain words: one table for both', () => {
+    // The map says New, Learning, Solid, Strong, Mastered. A milestone used to say "Developing" where the
+    // map said "Solid", and "Solid" one stage later, where the map said "Strong".
+    expect(PLAIN_STAGE_NAMES).toEqual({ new: 'New', learning: 'Learning', developing: 'Solid', solid: 'Strong', mastered: 'Mastered' })
+    const reached = (from: number, to: number) => bandMilestone(steps, state(from), state(to), NOW, 'voice')
+    expect(reached(10, 25)).toMatchObject({ title: 'Step up and down: Learning', detail: 'You have moved up to learning in Step up and down.', value: 1 })
+    expect(reached(45, 52)).toMatchObject({ title: 'Step up and down: Solid', detail: 'You have moved up to solid in Step up and down.', value: 2 })
+    expect(reached(70, 76)).toMatchObject({ title: 'Step up and down: Strong', detail: 'You have moved up to strong in Step up and down.', value: 3 })
+    expect(reached(85, 91)).toMatchObject({ title: 'Step up and down: Mastered', detail: 'You have moved up to mastered in Step up and down.', value: 4 })
+    // Every stage a milestone can name is in the table, under the name of its band.
+    for (const { band } of BAND_THRESHOLDS) expect(PLAIN_STAGE_NAMES[band], band).toMatch(/^[A-Z][a-z]+$/)
+    // The guitar's milestone keeps the names it has always had.
+    expect(bandMilestone(steps, state(45), state(52), NOW)).toMatchObject({ title: 'Step up and down: Developing' })
+    expect(bandMilestone(steps, state(70), state(76), NOW)).toMatchObject({ title: 'Step up and down: Solid' })
+  })
+
+  it('does not call what a skill builds on "solid": for a singer that word is the name of an earlier stage', () => {
+    // A skill opens when everything under it is rated 60, which the skill map shows a singer as "Strong".
+    // "Everything … builds on is solid now" named the stage before it, the one the map calls "Solid".
+    const match: SkillDef = { ...skill, id: 'voice.pitch.match', name: 'Match a note', tier: 0 }
+    const holding: SkillDef = { ...hold, prerequisites: ['voice.pitch.match'] }
+    const opened = unlockMilestones([match, holding], { 'voice.pitch.match': 50 }, { 'voice.pitch.match': 65 }, NOW, {}, 'voice')
+    expect(opened).toEqual([
+      { at: NOW, type: 'unlock', skillId: 'voice.pitch.hold', title: 'Hold a note steady unlocked', detail: 'Everything Hold a note steady builds on is in place now, so it can appear in your practice.', key: 'unlock:voice.pitch.hold' },
+    ])
+    const names = Object.values(PLAIN_STAGE_NAMES).map((name) => name.toLowerCase())
+    for (const word of opened[0].detail.toLowerCase().split(/\W+/)) expect(names, word).not.toContain(word)
+    // A skill that opened because it was rated by itself has no such sentence, for either instrument.
+    const shown = unlockMilestones([match, holding], { 'voice.pitch.match': 30, 'voice.pitch.hold': 40 }, { 'voice.pitch.match': 30, 'voice.pitch.hold': 66 }, NOW, {}, 'voice')
+    expect(shown[0].detail).toBe('You are ready for Hold a note steady, so it can appear in your practice.')
+    // The guitar's sentence is the one it always was, with or without the instrument named.
+    for (const guitar of [unlockMilestones([match, holding], { 'voice.pitch.match': 50 }, { 'voice.pitch.match': 65 }, NOW), unlockMilestones([match, holding], { 'voice.pitch.match': 50 }, { 'voice.pitch.match': 65 }, NOW, {}, 'guitar')]) {
+      expect(guitar[0].detail).toBe('Everything Hold a note steady builds on is solid now, so it can appear in your practice.')
+      expect({ ...guitar[0], detail: '' }).toEqual({ ...opened[0], detail: '' })
+    }
+  })
+
+  it('names a level of a song the way the song page and the block title do', () => {
+    // The stored level 1 is "Echo two lines". It used to be "Hot Cross Buns · Level 2 mastered".
+    expect(songMilestone('Hot Cross Buns', item(0.8), item(0.92), NOW, 'voice')).toMatchObject({ title: 'Hot Cross Buns: "Echo two lines" done well', detail: 'You sang nearly every note of "Echo two lines" in tune.', key: 'song:3:1', value: 1 })
+    expect(songMilestone('Hot Cross Buns', { ...item(0.8), level: 2 }, { ...item(0.92), level: 2 }, NOW, 'voice')?.title).toBe('Hot Cross Buns: "Whole tune" done well')
+    // A level that is no level of a song to sing keeps its number, never "undefined".
+    expect(songMilestone('Hot Cross Buns', { ...item(0.8), level: 9 }, { ...item(0.92), level: 9 }, NOW, 'voice')?.title).toBe('Hot Cross Buns: level 10 done well')
+    expect(songMilestone('Hot Cross Buns', item(0.8), item(0.92), NOW)).toMatchObject({ title: 'Hot Cross Buns · Level 2 mastered' })
   })
 
   it('only the words change: keys, kinds and values are those of the guitar record, and nothing else is added', () => {

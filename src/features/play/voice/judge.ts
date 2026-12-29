@@ -149,12 +149,20 @@ export const VOICE = {
    * (any octave), beginning no later than `ownSoundOnset` after the cue began and with nothing on that
    * pitch in the `ownSoundQuiet` before it. A speaker is on time; a person humming along starts later,
    * and one who was already singing did not start with the cue.
+   *
+   * "On time" is by the sound-delay setting, so a speaker that is later than the setting knows (a
+   * wireless one, never measured) is not told by this. The tracker tells that one by the clicks of the
+   * count-in, which come back at one steady lag however long: `detectSteadyBleed` in ../bleed.ts.
    */
   ownSound: 0.15,
   ownSoundCents: 60,
   ownSoundOnset: 0.15,
   ownSoundQuiet: 0.25,
-  /** With sustain on, a long note let go more than this before its written end is good at most. */
+  /**
+   * With sustain on, a long note let go more than this before its written end is good at most, and so
+   * is one that went this long without a frame that counted in the middle of it: a breath, or a
+   * stretch off the note. A late start is not held against it.
+   */
   sustainGap: 0.25,
   /**
    * A note is settled this long after the last moment anything could still count for it, or later

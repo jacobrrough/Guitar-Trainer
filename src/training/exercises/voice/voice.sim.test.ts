@@ -5,10 +5,14 @@
  * track (click and cues, as `renderExerciseBacking` renders it) coming out of the speaker at the same
  * level as the voice, through the phone microphone model, after a count-in of room noise.
  *
- * Three takes of each, and what has to come of them:
+ * Four takes of each, and what has to come of them:
  * - sung in tune: a clean round for the Coach, 85 % or more (`attemptPerformance(...).acc`, never the
  *   summary's own accuracy). A slide is sung as a slide, gliding from note to note;
  * - every note 150 cents flat: heard, counted, and nowhere near a pass;
+ * - the first note of each turn sung again for every note of it, a singer who never leaves home: not a
+ *   clean round, on any step. (Any octave counts for a note, and that once made home, octave, home three
+ *   notes in tune for this singer: the last steps of "Slides" and "Bigger jumps" were passed without a
+ *   jump.) Not asked where a turn is one pitch, which is then simply sung;
  * - nobody sings, only the app's own track sounds: no note counts, and the run is "nothing was scored"
  *   rather than a round of misses. This is the rule the whole speaker policy rests on: on a bare phone
  *   the app must not score itself, and must not mark a learner who did not sing. The tracker also knows
@@ -23,7 +27,7 @@
  * to count: sung joined-up, sung an octave away from the lanes, and every note 30 cents flat
  * (`VOICE_ONLY='low range'` and `VOICE_ONLY='high range'` are its two halves, about six minutes each).
  * Run it after any change to the voice tracker, to a generator or to a ladder. VOICE_ONLY=<regexp> on
- * its own runs the exercises of the whole list whose name matches, with the three takes of a plain run.
+ * its own runs the exercises of the whole list whose name matches, with the four takes of a plain run.
  */
 import { beforeAll, describe, expect, it } from 'vitest'
 import { resampleLinear } from '../../../audio/resample'
@@ -110,11 +114,37 @@ function standIns(all: Sweep[]): Sweep[] {
   })
 }
 
-/** The exercise as the block runner gets it: built for the range, with the scored track rendered. */
-function exerciseOf(s: Sweep): GeneratedExercise {
+/** The exercise built for the range, without its sound. */
+function written(s: Sweep): GeneratedExercise {
   const generatorId = s.skill.generators[0]
   const params = exerciseParams(s.skill, generatorId, s.tempo, { ...s.range, bars: BARS, seed: s.day, ...(s.step === undefined ? {} : { step: s.step, startStep: s.step }) })
-  return renderExerciseBacking(generateExercise(s.skill, generatorId, params, DEFAULT_TUNING), { guide: false })
+  return generateExercise(s.skill, generatorId, params, DEFAULT_TUNING)
+}
+
+/** The exercise as the block runner gets it: built for the range, with the scored track rendered. */
+function exerciseOf(s: Sweep): GeneratedExercise {
+  return renderExerciseBacking(written(s), { guide: false })
+}
+
+/** The notes of each turn: what is sung between two of the app's calls, a line at a time. */
+function turnsOf(ex: GeneratedExercise): SungNote[][] {
+  const starts = ex.chart.voice!.lineStarts
+  const turns: SungNote[][] = []
+  for (const n of ex.chart.notes) {
+    if (starts.some((t) => Math.abs(t - n.time) < 1e-6) || turns.length === 0) turns.push([])
+    turns[turns.length - 1].push(n)
+  }
+  return turns
+}
+
+/** A singer who never leaves home: the first note of each turn, sung again in place of every note of the turn. */
+function heldOnFirst(ex: GeneratedExercise): SungNote[] {
+  return turnsOf(ex).flatMap((turn) => turn.map((n) => ({ ...n, midi: turn[0].midi })))
+}
+
+/** Whether a turn of the exercise has more than one pitch in it: otherwise holding its first note is singing it. */
+function moves(ex: GeneratedExercise): boolean {
+  return turnsOf(ex).some((turn) => turn.some((n) => n.midi !== turn[0].midi))
 }
 
 /**
@@ -149,6 +179,8 @@ interface Takes {
   inTune: Run
   flat: Run
   alone: Run
+  /** Only where a turn has more than one pitch (see `moves`). */
+  held?: Run
   joined?: Run
   octaveAway?: Run
   slightlyFlat?: Run
@@ -174,6 +206,7 @@ function takesOf(s: Sweep): Takes {
   const take = (notes: SungNote[], how: Partial<SingOptions> = {}) => heardBy(mix(sing(notes, { sampleRate, seconds, ...how }), track))
   const sung = asSung(ex)
   const takes: Takes = { notes: ex.chart.notes.length, inTune: take(sung), flat: take(sung, { cents: -150 }), alone: heardBy(track) }
+  if (moves(ex)) takes.held = take(heldOnFirst(ex))
   if (whole) {
     takes.joined = take(sung, { legato: true })
     // A voice that sits an octave from the lanes: a high voice on low lanes sings up, a low one on high lanes down.
@@ -272,6 +305,13 @@ describe.each(SWEEPS)('$name', (sweep) => {
     // what ends a run when the listening guide (these same calls, with the answers sung as well) is on
     // without headphones: a guide that sang the answers unnoticed would score every one of them.
     expect(takes.alone.ownSound).toBe(true)
+  })
+
+  it.skipIf(!moves(written(sweep)))('held on the first note of each turn, never leaving it, is not a clean round', () => {
+    const { result, coach } = takes.held!
+    expect(coach.acc, `${result.perfects} perfect, ${result.goods} good, ${result.misses} missed`).toBeLessThan(CLEAN)
+    // The notes that are the first note again still count: this singer was heard, and sang those.
+    expect(result.perfects + result.goods).toBeGreaterThan(0)
   })
 
   it.skipIf(!whole)('sung joined-up, or an octave away from the lanes, is a clean round as well', () => {

@@ -56,6 +56,8 @@ interface Built {
   turns: Turn[]
   tonic: number
   hideAnswers?: boolean
+  /** Nobody sings the answers with the singer, with headphones or without (`VoiceChart.unaided`). */
+  unaided?: boolean
   lyricOf?: (offset: number) => string
   instructions: string
 }
@@ -90,7 +92,10 @@ function matchTurns(setup: VoiceSetup): Built {
   }
 }
 
-/** A short tune each time: listen for a bar, sing it back for a bar. All tunes of a round are in one key. */
+/**
+ * A short tune each time: listen for a bar, sing it back for a bar. All tunes of a round are in one key.
+ * The tune is sung back from memory: its notes stay hidden, and no guide voice sings them along.
+ */
 function tuneTurns(setup: VoiceSetup): Built {
   const { range, content, day } = setup
   const set = TUNES[typeof content.notes === 'number' ? content.notes : 3] ?? TUNES[3]
@@ -101,12 +106,18 @@ function tuneTurns(setup: VoiceSetup): Built {
     turns: takeFor(set.tunes, count, day).map((tune) => ({ home, call: line(tune), answer: line(tune) })),
     tonic: home,
     hideAnswers: true,
+    unaided: true,
     lyricOf: la,
     instructions: 'Listen to the little tune, then sing it back on "la". The notes show up once you have sung them.',
   }
 }
 
-/** One starting note, then the scale over the click alone; later the home note once more after a long silence. */
+/**
+ * One starting note, then the scale over the click alone; later the home note once more after a long
+ * silence. "Only the click" has to be true with headphones on as well, so the chart is marked
+ * `unaided`: a guide voice singing the scale along, and the home note after the silence, would be the
+ * very help this exercise is about doing without.
+ */
 function aloneTurns(setup: VoiceSetup): Built {
   const { range, content, day } = setup
   const comeBack = content.comeBack === true
@@ -117,6 +128,7 @@ function aloneTurns(setup: VoiceSetup): Built {
   return {
     turns: homes.map((home) => ({ home, call, answer })),
     tonic: homes[0],
+    unaided: true,
     instructions: comeBack
       ? 'You hear note 1 once. Sing five notes up and back with only the click, wait through the quiet bars, then sing note 1 again.'
       : 'You hear note 1 once. Then sing five notes up and back down with only the click to help.',
@@ -140,7 +152,7 @@ export const voiceEchoGenerator: ExerciseGenerator = {
     const built = content.form === 'tune' ? tuneTurns(setup) : content.form === 'alone' ? aloneTurns(setup) : matchTurns(setup)
     const b = new VoiceBuilder({ bpm: params.tempo, title: titleOf(skill, setup) })
     writeTurns(b, built.turns, built.lyricOf)
-    const chart = b.build(judgeOf(content, { band: 80, minShare: 0.5 }), setup.range, { tonic: built.tonic, hideAnswers: built.hideAnswers })
+    const chart = b.build(judgeOf(content, { band: 80, minShare: 0.5 }), setup.range, { tonic: built.tonic, hideAnswers: built.hideAnswers, unaided: built.unaided })
     return sungExercise(ID, skill, setup, chart, { instructions: built.instructions })
   },
 }

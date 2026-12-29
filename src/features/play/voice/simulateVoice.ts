@@ -13,7 +13,7 @@ export interface VoiceSimulationResult extends RunResult {
   /** Each scored note as the screen would show it once the run is over, in the order of `notes`. */
   notes: NoteProgress[]
   feedback: VoiceFeedback
-  /** What `ownSoundHeard()` says at the end: one of the app's cues came back through the microphone. */
+  /** What `ownSoundHeard()` says at the end: the app's own sound came back through the microphone, as the clicks of the count-in at one steady lag or as one of its cues. */
   ownSound: boolean
   /** Times (seconds, 0 = the song's start; negative = the count-in) of the frames flagged as attacks: what the player's count-in check collects. */
   attacks: number[]
