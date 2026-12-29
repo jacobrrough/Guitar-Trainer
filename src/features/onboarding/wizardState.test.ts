@@ -670,6 +670,14 @@ describe('the way from the guitar set-up to singing', () => {
       expect(ids).toEqual(['start-here', 'start-skip', 'start-experience-new', 'start-experience-some', 'start-experience-played', 'start-to-singing', 'start-next'])
     })
 
+    it('is a button that only sets the switch: the screen holds no address of the singing set-up to follow', () => {
+      // A link straight to the singing set-up would walk a singer who is set up through it again.
+      side.on = true
+      const html = draw('/start')
+      expect(html).toMatch(/<button type="button"[^>]*data-testid="start-to-singing"/)
+      expect(html).not.toContain('instrument=voice')
+    })
+
     it('the singing set-up keeps its way back to the guitar and shows no way to itself', () => {
       side.on = true
       const html = draw(VOICE_SETUP_PATH)

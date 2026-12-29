@@ -697,6 +697,10 @@ const childClassesOf = (html: string, testId: string): string[] => {
  * on a phone held sideways is some 210 to 230 px high, and the lesson's result card is 302. Centred by
  * the box (`items-center`), a card taller than it sticks out equally above and below, and what is above
  * cannot be scrolled to: the first line of the result was cut in half with no way to reach it.
+ *
+ * That is mended for what a singer sees. A guitarist's cards are the ones they were, class for class:
+ * mended the same way they move on a phone held sideways (the lesson card by 8.5 px at 667x375, where
+ * it was not cut at all), and nothing a guitarist sees moves with the singing side.
  */
 describe('the cards over the player', () => {
   const centredByItself = (html: string, testId: string) => {
@@ -708,6 +712,15 @@ describe('the cards over the player', () => {
     const card = childClassesOf(html, testId)
     for (const name of ['m-auto', 'w-full', 'max-w-md']) expect(card, `${testId} card: ${name}`).toContain(name)
   }
+  /** The two elements as they were written before there was a singing side. */
+  const BEFORE = {
+    box: 'absolute inset-0 flex items-center justify-center overflow-y-auto bg-bg/85 p-4',
+    card: 'w-full max-w-md rounded-2xl border border-line bg-panel p-5 text-center shadow-xl sm:p-6',
+  }
+  const asItAlwaysWas = (html: string, testId: string) => {
+    expect(classesOf(html, testId).join(' '), testId).toBe(BEFORE.box)
+    expect(childClassesOf(html, testId).join(' '), `${testId} card`).toBe(BEFORE.card)
+  }
 
   it('the overlay itself: the box scrolls and the card centres itself', () => {
     const html = renderToStaticMarkup(createElement(PlayerOverlay, { testId: 'some-card' }, 'Words'))
@@ -716,26 +729,45 @@ describe('the cards over the player', () => {
     expect(html).not.toContain('data-verdict')
   })
 
-  it('a run that did not count: the same card for a guitarist and for a singer, top line within reach', () => {
-    for (const instrument of ['guitar', 'voice'] as const) {
-      for (const verdict of ['unscored', 'bleed', 'partial'] as const) {
-        const html = renderToStaticMarkup(createElement(NotCountedCard, { verdict, instrument, onRetry: () => {} }))
-        centredByItself(html, 'no-score')
-        expect(html, `${instrument} ${verdict}`).toContain(`data-verdict="${verdict}"`)
+  it('the overlay as a guitarist has it: centred by the box, letter for letter the markup it was', () => {
+    const html = renderToStaticMarkup(createElement(PlayerOverlay, { testId: 'some-card', centredByBox: true }, 'Words'))
+    expect(html).toBe(`<div class="${BEFORE.box}" data-testid="some-card"><div class="${BEFORE.card}">Words</div></div>`)
+    // Said out loud as "not this way" is the mended one, not something in between.
+    centredByItself(renderToStaticMarkup(createElement(PlayerOverlay, { testId: 'some-card', centredByBox: false }, 'Words')), 'some-card')
+  })
+
+  it('a run that did not count: a singer reaches the top line of the card; a guitarist has the card that was always there', () => {
+    for (const verdict of ['unscored', 'bleed', 'partial'] as const) {
+      const sung = renderToStaticMarkup(createElement(NotCountedCard, { verdict, instrument: 'voice', onRetry: () => {} }))
+      centredByItself(sung, 'no-score')
+      // Told it is a guitar, and told nothing (the guitar's screens say nothing): the same card.
+      for (const played of [renderToStaticMarkup(createElement(NotCountedCard, { verdict, instrument: 'guitar', onRetry: () => {} })), renderToStaticMarkup(createElement(NotCountedCard, { verdict, onRetry: () => {} }))]) {
+        asItAlwaysWas(played, 'no-score')
+        expect(played.startsWith(`<div class="${BEFORE.box}" data-testid="no-score" data-verdict="${verdict}"><div class="${BEFORE.card}"><h2 class="text-lg font-semibold">`), `guitar ${verdict}`).toBe(true)
+      }
+      for (const html of [sung, renderToStaticMarkup(createElement(NotCountedCard, { verdict, onRetry: () => {} }))]) {
+        expect(html, verdict).toContain(`data-verdict="${verdict}"`)
         expect(html).toContain('data-testid="no-score-retry"')
       }
     }
     expect(renderToStaticMarkup(createElement(NotCountedCard, { verdict: 'unscored', instrument: 'voice', onRetry: () => {} }))).toContain(NOT_COUNTED_VOICE.unscored.title)
   })
 
-  it('the result of a lesson round, played or sung', () => {
+  it('the result of a lesson round: sung, it can be scrolled from its first line; played, it is the card that was always there', () => {
     const summary: ScoreSummary = { score: 800, streak: 8, maxStreak: 8, multiplier: 1, perfects: 8, goods: 0, misses: 0, total: 8, judged: 8, accuracy: 1 }
-    for (const lesson of [COURSE[0], VOICE_COURSE[2]]) {
-      const html = renderToStaticMarkup(
+    const cardOf = (lesson: (typeof COURSE)[number]) =>
+      renderToStaticMarkup(
         createElement(FeedbackCard, { lesson, feedback: { summary, fraction: 1, passed: true, round: 1, verdict: 'counted' }, note: 'A note under the result.', onAgain: () => {}, onContinue: () => {} }),
       )
-      centredByItself(html, 'lesson-feedback')
-      for (const id of ['lesson-score', 'lesson-again', 'lesson-continue']) expect(html, `${lesson.id}: ${id}`).toContain(`data-testid="${id}"`)
+    // Every singing lesson, and every guitar lesson: the course decides, not one lesson's id.
+    for (const lesson of VOICE_COURSE) centredByItself(cardOf(lesson), 'lesson-feedback')
+    for (const lesson of COURSE) {
+      const html = cardOf(lesson)
+      asItAlwaysWas(html, 'lesson-feedback')
+      expect(html.startsWith(`<div class="${BEFORE.box}" data-testid="lesson-feedback"><div class="${BEFORE.card}"><h2 class="text-2xl font-bold" data-testid="lesson-score" data-verdict="counted">`), lesson.id).toBe(true)
+    }
+    for (const lesson of [COURSE[0], VOICE_COURSE[2]]) {
+      for (const id of ['lesson-score', 'lesson-again', 'lesson-continue']) expect(cardOf(lesson), `${lesson.id}: ${id}`).toContain(`data-testid="${id}"`)
     }
   })
 })

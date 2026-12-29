@@ -297,6 +297,17 @@ describe('the range a singer sings in', () => {
     expect(rangeToSingIn({}).source).toBe('default')
   })
 
+  it('hands out a starting range nobody can change for the next caller', () => {
+    const first = rangeToSingIn({})
+    expect(Object.isFrozen(first)).toBe(true)
+    expect(() => {
+      ;(first as { high: number }).high = 72
+    }).toThrow()
+    expect(rangeToSingIn(undefined)).toMatchObject(DEFAULT_RANGES.lower)
+    // A profile that carries the field with nothing in it, as a backup edited by hand can.
+    expect(rangeToSingIn({ range: undefined })).toMatchObject(DEFAULT_RANGES.lower)
+  })
+
   it('is the range an exercise is built in when it is given none, so the plan and the exercise agree', () => {
     const skill = skillById('voice.pitch.match')!
     const built = generateExercise(skill, skill.generators[0], exerciseParams(skill, skill.generators[0], skill.startTempo, { step: 0, bars: 8 }), DEFAULT_TUNING).params

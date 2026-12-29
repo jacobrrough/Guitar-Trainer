@@ -178,7 +178,7 @@ describe('the constants and what follows from them', () => {
       }
     }
     walk(new URL('../../../', import.meta.url))
-    // A comment that names a number does not read it: `steadyStep` was named in three.
+    // A comment that names a number does not read it, so comments are taken out before the search.
     const code = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
     const app = sources.map(code).join('\n')
     const read = (key: string, text: string) => new RegExp(`\\bVOICE\\.${key}\\b`).test(text)

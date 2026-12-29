@@ -204,8 +204,10 @@ no songs. It lists what each song number in its rows meant (`songIndex`), so the
 import reads every number on the device it lands on, and for a bundled song what its
 row remembered (best runs, plays, the level played last), which the import puts back
 on that song's row here. A reset that takes the singing also clears what the songs
-to sing remember. A copy of the app from before singing refuses a version 2 file and
-changes nothing; updating it is the cure.
+to sing remember, and so does an import that replaces the singing with a learner who
+never sang a song: a song to sing that the file's list does not name is made as new.
+A copy of the app from before singing refuses a version 2 file and changes nothing;
+updating it is the cure.
 
 **The scoring seam.** The Player knows one thing about scoring: it has a `RunTracker`
 (`features/play/runTracker.ts`), feeds it every microphone frame with the song time,

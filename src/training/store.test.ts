@@ -1795,6 +1795,18 @@ describe('a backup carries what a bundled song row remembers', () => {
     expect(memoryOf((await db.songs.where('title').equals('My song').first())!)).toEqual(PLAYED)
   })
 
+  it('a file that calls a song to sing a guitar song, or the other way round, writes nothing on that song: whose a song is, the device says', async () => {
+    const data = JSON.parse(await exportTrainingData()) as { songIndex: Array<Record<string, unknown>> }
+    const of = (builtinId: string) => data.songIndex.find((entry) => entry.builtinId === builtinId)!
+    // Edited by hand: the sung song listed without its side (which reads as guitar), the starter song as a song to sing.
+    delete of('sing-hot-cross-buns').instrument
+    Object.assign(of('sing-hot-cross-buns'), AS_NEW)
+    Object.assign(of('ode-to-joy'), { instrument: 'voice', ...AS_NEW })
+    const before = await db.songs.toArray()
+    await importTrainingData(JSON.stringify(data))
+    expect(await db.songs.toArray()).toEqual(before)
+  })
+
   it('a guitar backup (version 1) puts back what the guitar songs remember, and leaves the songs to sing as they are', async () => {
     const old = JSON.stringify({ ...JSON.parse(await exportTrainingData()), version: 1, profiles: undefined })
     await db.songs.update((await byBuiltin('ode-to-joy')).id, AS_NEW)

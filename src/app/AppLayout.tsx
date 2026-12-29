@@ -149,14 +149,20 @@ export function AppLayout() {
   return (
     <div className="flex min-h-full flex-col md:flex-row">
       {/*
-        The side bar is 13rem of room plus its left padding. That padding is the notch's inset on a
-        phone held sideways, and the inset used to be taken out of a fixed 14rem: on an iPhone 15 (59 px)
-        the switch had 148 px, and "Singing" stuck out of its box and over the bar's edge. With no inset
-        the padding is 1rem and the bar is 14rem, as it always was. Where the switch is drawn, the brand
-        stands closer to it on a short screen: with the switch above the menu, its last place went
-        under the edge of a phone 375 px high.
+        Where the switch is drawn, the side bar is 13rem of room plus its left padding. That padding is
+        the notch's inset on a phone held sideways, and the inset used to be taken out of a fixed 14rem:
+        on an iPhone 15 (59 px) the switch had 148 px, and "Singing" stuck out of its box and over the
+        bar's edge. With no inset the padding is 1rem and the bar is 14rem, as it always was. The brand
+        stands closer to the switch on a short screen: with the switch above the menu, its last place
+        went under the edge of a phone 375 px high. With the singing side switched off there is no
+        switch, and the bar is the 14rem it was, notch or not.
       */}
-      <aside className="hidden w-[calc(13rem+max(1rem,env(safe-area-inset-left)))] shrink-0 flex-col border-r border-line bg-panel p-4 pl-[max(1rem,env(safe-area-inset-left))] pt-[calc(env(safe-area-inset-top)+1rem)] md:flex">
+      <aside
+        className={cx(
+          'hidden shrink-0 flex-col border-r border-line bg-panel p-4 pl-[max(1rem,env(safe-area-inset-left))] pt-[calc(env(safe-area-inset-top)+1rem)] md:flex',
+          voiceOn ? 'w-[calc(13rem+max(1rem,env(safe-area-inset-left)))]' : 'w-56',
+        )}
+      >
         <div className={cx('mb-8 flex items-center gap-2 px-2', voiceOn && 'short-landscape:mb-4')}>
           <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="h-8 w-8" />
           <span className="text-lg font-bold tracking-tight">Guitar Trainer</span>

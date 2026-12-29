@@ -9,6 +9,7 @@ import { renderVoiceNotes } from '../../../audio/voice'
 import type { ChartNote, VoiceCue } from '../../../chart/types'
 import { DEFAULT_RANGES, MIN_RANGE_SPAN, easyRange } from '../../../music/keys'
 import { VOICE } from '../../../features/play/voice/judge'
+import { VOICE_COURSE } from '../../../lessons/voiceCourse'
 import { BACKING_SAMPLE_RATE } from '../../constants'
 import { itemDifficulty } from '../../difficulty'
 import { maxStepFor } from '../../planner'
@@ -1115,6 +1116,26 @@ describe('the patterns', () => {
       if (skill.steps?.length) expect(defaults, skill.id).toEqual({ tempo: skill.startTempo, bars: 8, step: 0 })
       else expect(typeof defaults.pattern, skill.id).toBe('string')
     }
+    // A skill named like something every object has is not taken for a drill either.
+    for (const id of ['toString', 'constructor', '__proto__']) {
+      expect(() => voicePatternGenerator.defaults({ ...stray, id }, 60), id).toThrow(new RegExp(`No voice pattern drill for the skill ${id}`))
+    }
+  })
+
+  it('every practice round of the singing lessons that asks for a pattern gets its own skill\'s: none of them leaned on the stand-in, so none throws now', () => {
+    // A lesson names a skill and the pattern generator, and nothing else: the pattern comes from the
+    // skill's drill. A lesson whose skill had no drill used to sing the steps; now it would not open.
+    const drills = VOICE_COURSE.flatMap((lesson) => (lesson.drill?.generatorId === 'voicePattern' ? [lesson.drill] : []))
+    expect(drills.map((drill) => drill.skillId)).toEqual(['voice.pitch.steps', 'voice.pitch.five-note', 'voice.interval.thirds'])
+    for (const drill of drills) {
+      const skill = skillOf(drill.skillId)
+      const sung = generateExercise(skill, drill.generatorId, exerciseParams(skill, drill.generatorId, drill.tempo, { ...drill.params, ...LOWER }), DEFAULT_TUNING)
+      expect(sung.skillId, drill.skillId).toBe(skill.id)
+      expect(fromFirst(answers(sung)[0]), drill.skillId).toEqual(fromFirst(answers(build(skill, LOWER, { tempo: drill.tempo }))[0]))
+    }
+    // Three different patterns, not one pattern three times.
+    const shapes = drills.map((drill) => fromFirst(answers(build(skillOf(drill.skillId), LOWER))[0]).join(' '))
+    expect(new Set(shapes).size).toBe(3)
   })
 
   it('moves up a key from turn to turn where the range has room', () => {

@@ -111,8 +111,8 @@ What the release changed (the record of the step, for whoever takes it back or r
   tapped "Guitar" could only leave through "Skip setup".
 - The cases that pin the flag change with it: the block "the voice side is released" in
   `src/training/instruments.test.ts`, and the one case of the fixture writer
-  (`src/features/play/voice/e2eVoiceFixtures.test.ts`) that reads the flag as it was
-  written before the release. The test files that say what the screens do with the side
+  (`src/features/play/voice/e2eVoiceFixtures.test.ts`) that reads the flag from the
+  source and holds that the release alone does not open the hidden page. The test files that say what the screens do with the side
   on and off switch it by hand, so they hold whatever the flag says
   (`wizardState.test.ts`, `songs.test.ts`, `dataSection.test.ts`,
   `importConfirm.test.ts`).

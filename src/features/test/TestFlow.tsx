@@ -290,13 +290,14 @@ function TestFlowInner({ type, instrument }: { type: TestType; instrument: Instr
   }, [navigate, words])
 
   const task = state.current
-  // Each page of a check starts at its top. They follow one another in the same scrolling page, which
-  // keeps its place: the button that moves on is at the foot of one page, so the next one opened
-  // scrolled down, its heading out of view on a phone held sideways.
+  // Each page of a sung check starts at its top. They follow one another in the same scrolling page,
+  // which keeps its place: the button that moves on is at the foot of one page, so the next one opened
+  // scrolled down, its heading out of view on a phone held sideways. The guitar's check has the same
+  // habit and keeps it: nothing a guitarist sees moves with the singing side.
   const taskId = task?.id
   useLayoutEffect(() => {
-    window.scrollTo(0, 0)
-  }, [state.phase, taskId])
+    if (sung) window.scrollTo(0, 0)
+  }, [sung, state.phase, taskId])
   const playerRef = useRef<PlayerHandle>(null)
   const [notCounted, setNotCounted] = useState<Exclude<RunVerdict, 'counted'> | null>(null)
   const tuning = useMemo(() => getTuning(settings.defaultTuningId).strings, [settings.defaultTuningId])
@@ -437,9 +438,11 @@ function TestFlowInner({ type, instrument }: { type: TestType; instrument: Instr
       />
     )
     return (
-      // Over everything of the shell, the phone's tab bar included (z-40, and later in the page): under
-      // it, the bar lay on the Player's own play button, and a tap there left the check for Today.
-      <div className="fixed inset-0 z-50 bg-bg" data-testid="test-flow">
+      // A sung task lies over everything of the shell, the phone's tab bar included (z-40, and later in
+      // the page): under it, the bar lay on the Player's own play button, and a tap there left the check
+      // for Today. The guitar's task is where it always was, bar and all: its screens do not move with
+      // the singing side.
+      <div className={sung ? 'fixed inset-0 z-50 bg-bg' : 'fixed inset-0 z-40 bg-bg'} data-testid="test-flow">
         {'sungSong' in media ? (
           <SungSongTask key={task.id} task={media} waiting={words.gettingSongReady} onLeftOut={() => dispatch({ type: 'skipTask', taskId: task.id })}>
             {play}

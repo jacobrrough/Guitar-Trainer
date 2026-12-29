@@ -60,8 +60,9 @@ interface Feedback {
  * a guitarist reads what this card always said, a singer how many notes they were on and one tip, and
  * never a line about timing. `voice` is the sung chart's word about itself; `children` come after the tip.
  *
- * It lies in the player's own overlay (`PlayerOverlay`), which lets a card taller than a phone held
- * sideways be scrolled from its first line. (Exported for the test that holds it to that.)
+ * It lies in the player's own overlay (`PlayerOverlay`). In a singing lesson a card taller than a phone
+ * held sideways can be scrolled from its first line; in a guitar lesson the card lies as it always did.
+ * (Exported for the test that holds it to both.)
  */
 export function FeedbackCard({
   lesson,
@@ -85,7 +86,7 @@ export function FeedbackCard({
   const settings = useSettings()
   const copy = roundCopy(lesson, feedback, { skillTips, voice })
   return (
-    <PlayerOverlay testId="lesson-feedback">
+    <PlayerOverlay testId="lesson-feedback" centredByBox={instrumentOfLessonId(lesson.id) !== 'voice'}>
       <h2 className="text-2xl font-bold" data-testid="lesson-score" data-verdict={feedback.verdict}>
         {copy.title}
       </h2>
