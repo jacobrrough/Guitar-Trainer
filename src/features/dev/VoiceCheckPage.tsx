@@ -20,7 +20,7 @@ import { profileStored } from '../../training/store'
 import type { AttemptResult, GeneratedExercise, InstrumentId } from '../../training/types'
 import { saveVoiceRange } from '../../training/voiceProfile'
 import { initialWizardState, toSetup, toVoiceSetup, voiceSettings, type WizardState } from '../onboarding/wizardState'
-import { NotCountedCard } from '../play/NotCountedCard'
+import { NotCountedCard, PlayerOverlay } from '../play/NotCountedCard'
 import { Player } from '../play/Player'
 import { runVerdict, type RunVerdict } from '../play/runVerdict'
 import type { ScoreSummary } from '../play/scoring'
@@ -254,25 +254,25 @@ export function VoiceCheckPage() {
     )
   } else if (done) {
     const copy = voiceResultCopy(done.summary, exercise.chart.voice)
+    // In the player's own overlay, as the cards of every sung screen: on a phone held sideways the card
+    // starts at its first line and can be scrolled.
     overlay = (
-      <div className="absolute inset-0 flex items-center justify-center overflow-y-auto bg-bg/85 p-4">
-        <div className="w-full max-w-md rounded-2xl border border-line bg-panel p-5 text-center shadow-xl sm:p-6">
-          <h2 className="text-lg font-semibold" data-testid="voice-check-line">
-            {copy.line}
-          </h2>
-          {copy.tip && (
-            <p className="mt-2 text-sm text-muted" data-testid="voice-check-tip">
-              {copy.tip}
-            </p>
-          )}
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
-            <Button variant="primary" onClick={again} data-testid="voice-check-again">
-              Sing it again
-            </Button>
-            <Readout run={done} />
-          </div>
+      <PlayerOverlay testId="voice-check-card">
+        <h2 className="text-lg font-semibold" data-testid="voice-check-line">
+          {copy.line}
+        </h2>
+        {copy.tip && (
+          <p className="mt-2 text-sm text-muted" data-testid="voice-check-tip">
+            {copy.tip}
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          <Button variant="primary" onClick={again} data-testid="voice-check-again">
+            Sing it again
+          </Button>
+          <Readout run={done} />
         </div>
-      </div>
+      </PlayerOverlay>
     )
   }
 

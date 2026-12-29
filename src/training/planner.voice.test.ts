@@ -1,21 +1,23 @@
 /**
  * The daily plan of a singer, made by the planner from the real singing skills with the options the
- * Coach hands it for a voice (docs/SINGING.md §6 and §12). The planner's own rules are tested with
+ * Coach hands it for a voice (docs/SINGING.md §6). The planner's own rules are tested with
  * stand-in skills in planner.test.ts; here the twelve real skills, their tempos, floors and ladders go
  * through it, and every block it plans is built by the real generators for the singer's range.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { perfectCents } from '../features/play/voice/judge'
 import { DEFAULT_RANGES, MIN_RANGE_SPAN } from '../music/keys'
 import { BELOW_TARGET_RATING, PLACEMENT_PASS_MIN_RATING, UNLOCK_RATING } from './constants'
 import { exerciseParams, generateExercise } from './exercises'
 import { DEFAULT_TUNING } from './exercises/builder'
+import { VOICE_MAX_BARS } from './exercises/voice/builder'
 import { applyAttempt, applyToModel, effectiveRating, newSkillState } from './learner'
 import { attemptPerformance } from './performance'
 import { MAX_ROUNDS, VOICE_PLANNER_COPY, adaptAfterBlock, maxStepFor, nextRepStep, nextRepTempo, planPlayingMinutes, planSession } from './planner'
 import type { PlannerInput } from './planner'
 import type { Attempt, Block, ExerciseBlock, GeneratedExercise, LearnerModel, Prefs, SessionPlan, SkillDef, SkillState, SongBlock, SongItemState, SongSummary } from './types'
 import { openContextOf, skillOpener } from './unlock'
+import { VOICE_CHECK_OPTIONS, VOICE_ROUND_BARS, voicePlanOptions } from './voicePlan'
 import { VOICE_SKILLS } from './voiceSkills'
 
 interface Range {
@@ -171,6 +173,32 @@ function expectSingable(plan: SessionPlan, range: Range, where: string): void {
     expect(ex.chart.notes.length, what).toBeGreaterThanOrEqual(2)
   }
 }
+
+/**
+ * The plan and the builder each hold a sung round to so many bars: the planner fits its rounds to that
+ * length, and the builder writes out no more. It is one number, the builder's, read by the options the
+ * Coach hands the planner. Two eights that merely agreed would come apart the day one of them is
+ * changed, and the plan would then count minutes for bars the builder never writes.
+ */
+describe('how long a sung round is', () => {
+  it('is one number for the plan, the weekly check and the builder', async () => {
+    expect(VOICE_ROUND_BARS).toBe(VOICE_MAX_BARS)
+    expect(voicePlanOptions(LOWER)).toMatchObject({ maxBars: VOICE_MAX_BARS, minBars: VOICE_MAX_BARS })
+    expect(VOICE_CHECK_OPTIONS.maxBars).toBe(VOICE_MAX_BARS)
+    // Not two numbers that agree today: with another limit in the builder, the Coach's options follow it.
+    vi.resetModules()
+    vi.doMock('./exercises/voice/builder', async (original) => ({ ...(await original<typeof import('./exercises/voice/builder')>()), VOICE_MAX_BARS: 6 }))
+    try {
+      const withSix = await import('./voicePlan')
+      expect(withSix.VOICE_ROUND_BARS).toBe(6)
+      expect(withSix.voicePlanOptions(LOWER)).toMatchObject({ maxBars: 6, minBars: 6 })
+      expect(withSix.VOICE_CHECK_OPTIONS.maxBars).toBe(6)
+    } finally {
+      vi.doUnmock('./exercises/voice/builder')
+      vi.resetModules()
+    }
+  })
+})
 
 describe('the first plan of a singer', () => {
   const plan = planSession(voiceInput(LOWER, { library: SONGS }))

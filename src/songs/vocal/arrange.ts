@@ -35,7 +35,12 @@ export function songSpan(song: VocalSong): TuneSpan {
 /**
  * The key of a song for a singer: how far to move it, and whether it fits the range at all. `nudge` is
  * the singer's own "Lower" or "Higher" for this song. A song that does not fit must not be sung: it is
- * listed under "Comes later". Before any range is known the song stays where it is written.
+ * listed under "Comes later".
+ *
+ * Handed no range, the song stays where it is written and is said to fit. Nothing in the app asks that
+ * way any more: the screens and the Coach put the range the singer sings in first (the stored one,
+ * else the starting range of a lower voice). Only `lessonVocalSong` given no singer still does, and
+ * the simulation alone calls it.
  */
 export function songKey(song: VocalSong, range?: RangeEdges, nudge = 0): { shift: number; fits: boolean } {
   if (!range) return { shift: 0, fits: true }

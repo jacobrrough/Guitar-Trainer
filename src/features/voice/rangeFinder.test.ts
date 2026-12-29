@@ -773,7 +773,7 @@ describe('saving what was found', () => {
 
 describe('the pitch a voice is measured against', () => {
   it('is always A = 440: nothing in the voice tools reads the reference pitch of the guitar side', () => {
-    // The starting notes, the guide voice and every sung run are at 440 (docs/SINGING.md, 13.11). A range
+    // The starting notes, the guide voice and every sung run are at 440 (docs/SINGING.md §1, "Pitch standard"). A range
     // found against another pitch would name and store notes a third of a semitone off for a guitarist
     // who tunes to 432.
     for (const file of ['rangeFinder.ts', 'noteMatch.ts', 'RangeFinder.tsx', 'NoteMatch.tsx', 'PitchLadder.tsx', 'RangePage.tsx']) {
@@ -784,6 +784,18 @@ describe('the pitch a voice is measured against', () => {
     const listener = new VoiceListener(44100)
     listener.hear({ freq: 440, clarity: 0.95, rms: 0.05, time: 0 })
     expect(listener.hear({ freq: 440, clarity: 0.95, rms: 0.05, time: HOP })[0].midi).toBeCloseTo(69, 9)
+  })
+})
+
+describe('the small links under the buttons', () => {
+  it('are 44 px high to a finger in "Meet the note" as in the range finder: one class for both', () => {
+    // "Skip this for now" in lesson 2 was bare text, 24 px high, while the range finder's links had been
+    // made a line of text to the eye and 44 px to a finger (`min-h-11` is 2.75 rem). Read from the two
+    // sources: the links are drawn by screens that hold the microphone.
+    const linkClassOf = (file: string) => readFileSync(new URL(`./${file}`, import.meta.url), 'utf8').match(/const linkClass = '([^']+)'/)?.[1]
+    const finder = linkClassOf('RangeFinder.tsx')
+    expect(finder?.split(' ')).toEqual(expect.arrayContaining(['inline-flex', 'min-h-11', 'items-center']))
+    expect(linkClassOf('NoteMatch.tsx')).toBe(finder)
   })
 })
 

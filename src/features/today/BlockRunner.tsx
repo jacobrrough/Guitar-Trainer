@@ -137,8 +137,9 @@ function FeltQuestion({ answer, busy, trouble, onAnswer }: { answer: FeltAnswer 
         </p>
       ) : (
         <div className="mt-2 flex flex-wrap justify-center gap-2">
+          {/* Side by side, and each stores its answer on one tap: 44 px each way for a finger, where the small button is 32 high. */}
           {(['easy', 'ok', 'tight'] as const).map((felt) => (
-            <Button key={felt} size="sm" disabled={busy} onClick={() => onAnswer(felt)} data-testid={`felt-${felt}`}>
+            <Button key={felt} size="sm" className="min-h-11 min-w-11" disabled={busy} onClick={() => onAnswer(felt)} data-testid={`felt-${felt}`}>
               {FELT_COPY[felt]}
             </Button>
           ))}

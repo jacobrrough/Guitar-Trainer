@@ -436,8 +436,13 @@ export function nextRepStep(currentStep: number, accuracy: number, startStep: nu
  * needs (`SkillStep.span`; a step that says nothing fits any range), and both ends of a range are notes
  * that may be asked for, so a range holds a step when high - low is at least that span. A ladder is
  * climbed one step at a time: nothing above the first step that does not fit can be reached. The first
- * step is always within reach (it is built to fit the smallest range the app stores). Without a range
- * every step is. A skill without steps has none: 0.
+ * step is always within reach (it is built to fit the smallest range the app stores). A skill without
+ * steps has none: 0.
+ *
+ * Handed no range, the answer is every step. No caller in the app asks that way: the Coach, the skill
+ * map and the check put the range the singer sings in first (`rangeToSingIn` in coach.ts: the stored
+ * one, else the starting range of a lower voice), and the builder has its own starting range. A new
+ * caller has to do the same, or it names steps the plan never reaches.
  */
 export function maxStepFor(skill: SkillDef, range?: Pick<VoiceRange, 'low' | 'high'>): number {
   const steps = skill.steps ?? []

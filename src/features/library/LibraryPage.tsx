@@ -144,7 +144,7 @@ function GuitarLibrary() {
           </div>
         </Card>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className={SONG_GRID}>
           {songs.map((song) => (
             <SongCard key={song.id} song={song} onPlay={() => navigate(`/play/${song.id}`)} onDelete={() => remove(song)} />
           ))}
@@ -156,13 +156,18 @@ function GuitarLibrary() {
 }
 
 /**
- * The grid of a singer's song cards. The trap is the phone: a grid that names no column there has one
- * column as wide as its widest card wants to be, and a card's credit is one unbroken line ("Ludwig van
- * Beethoven (1824), words by Henry van Dyke (1907); in the public domain"). Every card was 595 px wide
- * on a 393 px screen, and the page slid sideways. With one column that shares out the width it has
- * (`grid-cols-1`), the credit is cut short with its dots, as it was written to be.
+ * The grid of song cards, a singer's and the guitar's. The trap is the phone: a grid that names no
+ * column there has one column as wide as its widest card wants to be, and a card's credit is one
+ * unbroken line ("Ludwig van Beethoven (1824), words by Henry van Dyke (1907); in the public domain").
+ * Every card of a singer was 595 px wide on a 393 px screen, and the page slid sideways. With one
+ * column that shares out the width it has (`grid-cols-1`), the credit is cut short with its dots, as
+ * it was written to be.
+ *
+ * The guitar's cards had the same fault in small: at 320 px every card was 317 px wide in a column of
+ * 288, and the page could be pushed 13 px sideways. From 360 px up the cards already fitted their
+ * column, and nothing there moves.
  */
-const VOICE_SONG_GRID = 'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3'
+const SONG_GRID = 'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3'
 
 const LEVEL_TONE: Record<LevelRow['tone'], string> = {
   default: 'bg-panel-2 text-muted',
@@ -263,7 +268,7 @@ function VoiceLibrary() {
           {cards.now.length === 0 ? (
             <Card className="py-8 text-center text-sm text-slate-200">{SING_COPY.noneFit}</Card>
           ) : (
-            <div className={VOICE_SONG_GRID} data-testid="voice-songs">
+            <div className={SONG_GRID} data-testid="voice-songs">
               {cards.now.map((card) => (
                 <VoiceSongCard key={card.id} card={card} opening={opening !== null} onOpen={() => void open(card.id)} />
               ))}
@@ -272,7 +277,7 @@ function VoiceLibrary() {
           {cards.later.length > 0 && (
             <section className="mt-8" data-testid="comes-later">
               <h2 className="mb-3 text-lg font-semibold">{SING_COPY.comesLater}</h2>
-              <div className={VOICE_SONG_GRID}>
+              <div className={SONG_GRID}>
                 {cards.later.map((card) => (
                   <VoiceSongCard key={card.id} card={card} />
                 ))}

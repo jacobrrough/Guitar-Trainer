@@ -16,9 +16,11 @@
  *   SKIP_TAKES=1 node e2e/singer.mjs        uses the takes already in that folder (they must be from this very code)
  *   JOBS=1 node e2e/singer.mjs              the two parts one after the other, not side by side (see `JOBS`)
  *
- * The singing side is still behind its preview key, so every page here is opened with
- * localStorage 'gt.voice' = '1'; one check makes sure that without the key the hidden page is not
- * there to open. Nothing here asks whether the singing side is released: what the app shows is read.
+ * The singing side is released: every device has it. The pages here are still opened with
+ * localStorage 'gt.voice' = '1', for one reason: the key is what makes the hidden page /voice-check
+ * exist, and the early proof and the seeded learners of the walk are on that page. One check makes sure
+ * that without the key the page is not there to open, and the part `first-screen` opens its brand-new
+ * device without it, as a new person's device is.
  *
  * The takes are rendered by src/features/play/voice/e2eVoiceFixtures.test.ts from the exercises and
  * songs the app builds, on every run, and scored there first. The app under test has to be built from
@@ -30,8 +32,8 @@
  * address of the app, and the takes.
  * 1. The early proof on the hidden page /voice-check: one generated exercise in the real player, sung
  *    in every way that matters (in tune, flat, nobody, the app's own sound, headphones in and out).
- * 2. The walk: what a person does on the singing side, from the first tap on "Singing" to the tuner
- *    back on the guitar side, in named parts that each start on a fresh device (`WALK`).
+ * 2. The walk: what a person does on the singing side, from the first screen of a brand-new device to
+ *    the tuner back on the guitar side, in named parts that each start on a fresh device (`WALK`).
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawnSync } from 'node:child_process'
@@ -114,18 +116,29 @@ function refuseMicrophone() {
  * a moment later, quieter. That is the count-in: the app clicks four times and listens for its own
  * clicks. (The song itself comes from an <audio> element and is not carried over here; the takes sung
  * "over the speaker" have it in them already.)
+ *
+ * `late` is how many seconds the speaker itself takes: nothing for the phone's own, a quarter of a
+ * second for a wireless one.
  */
-function bareSpeaker() {
+function bareSpeaker({ late }) {
   const virtual = navigator.mediaDevices.getUserMedia
   // The room between speaker and microphone: an audio context of its own, so that nothing in it is
   // taken for the app's sound.
   let room = null
   let air = null
+  /** Where the app's sound enters the room: the air itself, or the speaker's own delay before it. */
+  let speaker = null
   const ensure = () => {
     if (room) return
     room = new AudioContext()
     air = room.createGain()
     air.gain.value = 0.3
+    speaker = air
+    if (late > 0) {
+      speaker = room.createDelay(1)
+      speaker.delayTime.value = late
+      speaker.connect(air)
+    }
   }
   const taps = new WeakMap()
   const connect = AudioNode.prototype.connect
@@ -136,7 +149,7 @@ function bareSpeaker() {
         ensure()
         tap = this.context.createMediaStreamDestination()
         taps.set(this.context, tap)
-        room.createMediaStreamSource(tap.stream).connect(air)
+        room.createMediaStreamSource(tap.stream).connect(speaker)
       }
       connect.call(this, tap)
     }
@@ -154,16 +167,19 @@ function bareSpeaker() {
 }
 
 /**
- * A fresh device with the singing side switched on (unless `voice` is false) and the settings given,
- * looking at `route`. The settings are written once, before the app first reads them: what the app
+ * A fresh device with the preview key stored (unless `voice` is false) and the settings given, looking
+ * at `route`. The key decides one thing, whether the hidden page /voice-check exists: the singing side
+ * itself is there with it and without.
+ * The settings are written once, before the app first reads them: what the app
  * stores afterwards (it turns "I use headphones" off by itself) must be what is read back.
  * `microphone: false` is a device that will not hand its microphone over; `speaker: true` one whose
- * microphone hears its own speaker during the count-in (see `bareSpeaker`).
+ * microphone hears its own speaker during the count-in, and `speaker: { late: 0.25 }` one that hears a
+ * speaker which is that many seconds late (see `bareSpeaker`).
  */
 async function openDevice(rig, route, { settings = {}, voice = true, microphone = true, speaker = false } = {}) {
   const context = await rig.browser.newContext({ ...(DEVICE ?? { viewport: { width: 1280, height: 800 } }), permissions: ['microphone'] })
   await installVirtualMicrophone(context)
-  if (speaker) await context.addInitScript(bareSpeaker)
+  if (speaker) await context.addInitScript(bareSpeaker, { late: speaker === true ? 0 : speaker.late })
   if (!microphone) await context.addInitScript(refuseMicrophone)
   await context.addInitScript(watchDetector)
   await context.addInitScript(
@@ -456,6 +472,31 @@ const TAKES = {
     await context.close()
   },
 
+  // "I use headphones" is set, and the sound comes out of a wireless speaker that was never measured: it
+  // is a quarter of a second late, and the sound-delay setting still says 60 ms. Nobody sings; the guide
+  // sings every note into the microphone. By the setting the guide's notes are far too late to be the
+  // app's own, and the count-in rule of the player (a click heard within 0.15 s) does not see the clicks.
+  // What knows the speaker is that its clicks come back at one steady lag, however long.
+  async 'late-speaker'(rig) {
+    const { context, page, errors } = await openVoiceCheck(rig, { voiceHeadphones: true, latencyMs: 60 }, { speaker: { late: 0.25 } })
+    await page.waitForFunction(() => document.querySelector('[data-testid="guide-toggle"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 }).catch(() => {})
+    check(await guideIsOn(page), 'headphones set, a late speaker in their place: the guide voice is on')
+    let early = null
+    const read = await singTake(rig, page, 'guide', async () => {
+      await songAt(page, 6)
+      early = await noticeOf(page)
+    }, 'late-speaker')
+    // Said for whoever reads the log, not checked: the notice may come at the count-in or at the end.
+    log(`     the notice in the middle of the run: ${early ?? 'none yet'}`)
+    check(read.verdict === 'bleed' && read.cardVerdict === 'bleed', `the guide heard through a speaker a quarter of a second late, with the delay setting at 60 ms, does not count (${read.verdict}, card ${read.cardVerdict}; ${read.hits} of ${read.total} notes)`)
+    check(/guide|speaker/.test(read.notice ?? '') && /headphones/i.test(read.notice ?? ''), `the notice says what to do ("${read.notice}")`)
+    check((await storedSettings(page)).voiceHeadphones === false, '"I use headphones" is set back to off')
+    await page.waitForFunction(() => document.querySelector('[data-testid="guide-toggle"]')?.getAttribute('aria-pressed') === 'false', null, { timeout: 3000 }).catch(() => {})
+    check(!(await guideIsOn(page)), 'and the guide voice is switched off for the next try')
+    noErrors(errors, 'late-speaker')
+    await context.close()
+  },
+
   // The browser will not hand the microphone over. Somebody sings all the same.
   async 'no-microphone'(rig) {
     const { context, page, errors } = await openVoiceCheck(rig, {}, { microphone: false })
@@ -492,9 +533,9 @@ async function switches(rig) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// Part 2: the walk. The singing side as a person meets it: the first tap on "Singing", the set-up, the
-// first lessons, a day's plan, a song from the library, the weekly check, progress and backup, and
-// back to the guitar.
+// Part 2: the walk. The singing side as a person meets it: the first screen of a new device, the first
+// tap on "Singing", the set-up, the first lessons, a day's plan, a song from the library, the weekly
+// check, progress and backup, and back to the guitar.
 //
 // Each part of the walk starts on a fresh device, so one part that fails does not take the next ones
 // with it, and any part can be run alone (`ONLY=today`). A part that starts in the middle (a singer
@@ -502,9 +543,11 @@ async function switches(rig) {
 // page writes them with the functions the screens call (`CheckSeeds` in
 // src/features/dev/VoiceCheckPage.tsx). Everything the walk is about is done by tapping.
 //
-// Every part's device has a guitar learner on it first, and every part ends by reading the guitar's
-// rows again, its songs among them: whatever was sung, they have to be as they were. The last part
-// then changes one guitar row by hand, to show that the comparison says so when a row did change.
+// From the part `guitar` on, every part's device has a guitar learner on it first, and every part ends
+// by reading the guitar's rows again, its songs among them: whatever was sung, they have to be as they
+// were. The last part then changes one guitar row by hand, to show that the comparison says so when a
+// row did change. The part before them, `first-screen`, is about devices that have no guitar learner:
+// it ends by showing that none was written.
 // ---------------------------------------------------------------------------------------------------
 
 /**
@@ -745,13 +788,104 @@ async function finishSetUp(device, label, expected) {
   await guitarAsItWas(device, label)
 }
 
+/**
+ * Whether one side of a device holds nothing a learner would have: no answers of the set-up, no easy
+ * notes, no lessons, plan, runs or skills. Looking at a set-up may make the empty row a profile starts
+ * as (it is made the first time anything loads it); that row alone is nobody.
+ */
+function nobodyOn(side) {
+  const row = side.profile[0]
+  const blank = !row || (row.experience === undefined && row.placementDoneAt === undefined && row.voice?.range === undefined)
+  const rest = countsOf({ ...side, profile: [] })
+  return { ok: blank && side.profile.length <= 1 && rest === 'nothing', said: `${row ? 'an empty profile row' : 'no profile'}; ${rest} else` }
+}
+
+/**
+ * A brand-new device, without the preview key: what a person has who opens the app for the first time.
+ * It opens on the guitar set-up, which stands outside the shell and has no switch, so its first screen
+ * has one line for a person who came to sing.
+ */
+async function firstScreenOfANewDevice(rig) {
+  const { context, page, errors } = await openDevice(rig, '/', { voice: false })
+  await page.waitForSelector('[data-testid="start-here"][data-instrument="guitar"]', { timeout: 20000 })
+  const line = await textOf(page, 'start-to-singing')
+  check(line === 'I am here to sing', `a new device opens on the guitar set-up, and its first screen has one line for a person who came to sing ("${line}")`)
+  await tap(page, 'start-to-singing')
+  await page.waitForSelector('[data-testid="start-here"][data-instrument="voice"]', { timeout: 15000 })
+  const first = oneLine(await page.getByTestId('start-here').innerText())
+  check(/sung before/i.test(first) && !/guitar before/i.test(first), `one tap on it opens the singing set-up ("${first.slice(0, 70)}…")`)
+  await timeToStore(page)
+  const rows = await deviceRows(page)
+  const singer = nobodyOn(rows.singing)
+  check(countsOf(rows.guitar) === 'nothing' && singer.ok && rows.songs.length === 0, `and nothing is stored on the way, for either side: no answers, no easy notes, no lessons, no songs (guitar: ${countsOf(rows.guitar)}; singing: ${singer.said}; ${rows.songs.length} songs)`)
+  const settings = await storedSettings(page)
+  check(settings.instrument === 'voice', `the tap sets the switch, as a tap on "Singing" does (${settings.instrument})`)
+  noErrors(errors, 'first-screen, a new device')
+  await context.close()
+}
+
+/**
+ * A device that only sings: a singer who is set up, and no guitar learner. A tap on "Guitar" opens the
+ * guitar set-up there, and the same line is the way back.
+ */
+async function backFromTheGuitarSetUp(rig) {
+  const { context, page, errors } = await openDevice(rig, '/voice-check')
+  await page.waitForFunction(() => !!window.__voiceCheck, null, { timeout: 20000 }).catch(() => {
+    throw new Error('the hidden page offers no seeded learners: the app was built from older code than this script')
+  })
+  await page.evaluate(() => window.__voiceCheck.singer({}))
+  const seeded = await deviceRows(page)
+  // A seed is for an empty side. Asked again on the device that now has the singer, it refuses and writes nothing.
+  const asked = await page.evaluate(() =>
+    window.__voiceCheck.singer({ experience: 'played' }).then(
+      () => 'written',
+      () => 'refused',
+    ),
+  )
+  check(asked === 'refused' && same(seeded, await deviceRows(page)), `the seeded singer is only written where there is none: asked again, the seed refuses and every row is as it was (${asked})`)
+  await page.goto(`${rig.base}/#/`)
+  await page.waitForSelector('[data-testid="today-page"][data-instrument="voice"]', { timeout: 20000 })
+  await on(page, 'first-steps-card')
+  const before = await deviceRows(page)
+  check(before.singing.profile.length === 1 && before.singing.lessons.length === 10 && countsOf(before.guitar) === 'nothing', `a device that only sings: a singer who is set up, and no guitar row (singing: ${countsOf(before.singing)}; guitar: ${countsOf(before.guitar)})`)
+  // The tap that used to strand them: there is no guitar learner, so the guitar set-up opens, and it has no switch.
+  await tap(page, 'instrument-guitar')
+  await page.waitForSelector('[data-testid="start-here"][data-instrument="guitar"]', { timeout: 15000 })
+  // The line is worded from the singing profile, which is read a moment after the screen is up.
+  await page.waitForFunction(() => document.querySelector('[data-testid="start-to-singing"]')?.textContent === 'Not now, back to singing', null, { timeout: 5000 }).catch(() => {})
+  const back = await textOf(page, 'start-to-singing')
+  check(back === 'Not now, back to singing', `tapping "Guitar" there opens the guitar set-up, whose first screen says the way back ("${back}")`)
+  await shot(page, 'first-screen-back')
+  await tap(page, 'start-to-singing')
+  const home = await page.waitForSelector('[data-testid="today-page"][data-instrument="voice"]', { timeout: 15000 }).then(
+    () => true,
+    () => false,
+  )
+  check(home && !(await there(page, 'start-here')), 'one tap on it leads back to the singer’s day, not to a set-up')
+  await timeToStore(page)
+  const after = await deviceRows(page)
+  const changed = [...changedTables(before.singing, after.singing), ...(same(before.songs, after.songs) ? [] : ['songs'])]
+  check(countsOf(after.guitar) === 'nothing' && changed.length === 0, `and the look at the guitar set-up wrote nothing: no guitar row, and every row of the singer as it was (guitar: ${countsOf(after.guitar)}${changed.length ? `; changed: ${changed.join(', ')}` : ''})`)
+  const settings = await storedSettings(page)
+  check(settings.instrument === 'voice', `the switch is back on "Singing" (${settings.instrument})`)
+  noErrors(errors, 'first-screen, a device that only sings')
+  await context.close()
+}
+
 const WALK = {
+  // 0. The first screen, before anybody is set up: the one line that leads a new person to singing, and
+  // a singer back from the guitar set-up.
+  async 'first-screen'(rig) {
+    await firstScreenOfANewDevice(rig)
+    await backFromTheGuitarSetUp(rig)
+  },
+
   // 1. Guitar first. A learner sets up the guitar the short way, leaves the course and gets a plan.
   // Then the first tap on "Singing", and straight back again.
   async guitar(rig) {
     const { context, page, errors } = await openDevice(rig, '/start')
     await on(page, 'start-here')
-    check((await page.getByTestId('start-here').getAttribute('data-instrument')) === 'guitar', 'guitar first: with the singing side switched on, the set-up that opens is still the guitar’s')
+    check((await page.getByTestId('start-here').getAttribute('data-instrument')) === 'guitar', 'guitar first: with the singing side there for everyone, the set-up that opens is still the guitar’s')
     await tap(page, 'start-experience-new')
     // The short way, as the virtual student goes: every question left as it stands, no microphone, no tuning.
     for (let i = 0; i < 8 && !(await there(page, 'start-mic-allow')); i++) {
@@ -878,6 +1012,16 @@ const WALK = {
     const device = await walkDevice(rig)
     const { context, page, errors } = device
     const range = rig.fixtures.walk.range
+    // The hidden page is also the one the owner opens on a real phone. Its seeds are for an empty side:
+    // asked again on this device, which has its guitar learner, the seed refuses and writes nothing.
+    const asked = await page.evaluate(() =>
+      window.__voiceCheck.guitarist().then(
+        () => 'written',
+        () => 'refused',
+      ),
+    )
+    const unseeded = changedTables(device.guitar, (await deviceRows(page)).guitar)
+    check(asked === 'refused' && unseeded.length === 0, `the seeded guitar learner is only written where there is none: asked again, the seed refuses and every guitar row is as it was (${asked}${unseeded.length ? `; changed: ${unseeded.join(', ')}` : ''})`)
     await tapSinging(device)
     check(!(await page.getByTestId('start-next').isEnabled()), 'the singing set-up waits for an answer to "Have you sung before?"')
     await tap(page, 'start-experience-new')
@@ -887,7 +1031,11 @@ const WALK = {
     await tap(page, 'start-next')
     await on(page, 'start-headphones-no')
     await tap(page, 'start-headphones-no')
-    await page.getByRole('button', { name: /continue without the microphone/i }).click()
+    // A line of text to the eye; to a finger it has to be as high as a button (it was 20 px).
+    const without = page.getByRole('button', { name: /continue without the microphone/i })
+    const reach = (await without.boundingBox())?.height ?? 0
+    check(reach >= 44, `"Continue without the microphone" is high enough for a finger (${Math.round(reach)} px, 44 at least)`)
+    await without.click()
     // The range step has no "Continue": the only ways on are the finder's own, and both leave easy notes.
     await on(page, 'range-finder')
     check(!(await there(page, 'start-next')), 'the range step cannot be passed without easy notes: there is no "Continue" beside the range finder')
@@ -942,6 +1090,9 @@ const WALK = {
     await readCards(page)
     await page.waitForSelector('[data-testid="lesson-tool"][data-tool="match"]', { timeout: 15000 })
     for (const take of walk.meet.takes) await page.evaluate((url) => window.__student.load(url), fixtureUrl(rig.base, take.file))
+    // The way past the tool is a line of text under the start button; to a finger it has to be as high as a button (it was 24 px).
+    const past = (await page.getByTestId('match-skip').boundingBox())?.height ?? 0
+    check(past >= 44, `lesson 2: "Skip this for now" is high enough for a finger (${Math.round(past)} px, 44 at least)`)
     await tap(page, 'match-start')
     const found = []
     for (const [i, take] of walk.meet.takes.entries()) {
@@ -1386,6 +1537,11 @@ const WALK = {
     const held = (name) => (backup[name] ?? []).length === rows.guitar[name].length + rows.singing[name].length
     check(backup.version === 2 && (backup.profiles ?? []).some((p) => p.id === 2) && ['attempts', 'sessions', 'skillStates', 'songItems', 'lessons', 'milestones', 'tests'].every(held), `the backup holds both sides, every row of each (guitar: ${countsOf(rows.guitar)}; singing: ${countsOf(rows.singing)})`)
     check(rows.singing.sessions.length === 1 && rows.singing.attempts.length >= 1 && rows.singing.songItems.length >= 1 && rows.singing.skillStates.length >= 1 && rows.singing.lessons.length === 10, 'and the singer has something of everything to lose: a day’s plan, a sung run, a song item, a skill, the lessons')
+    // No song is in a backup, but every song row is listed by its number, and a bundled song with what its row remembers.
+    const listed = backup.songIndex ?? []
+    const sungRow = rows.songs.find((s) => s.builtinId === whole.builtinId)
+    const sungRef = listed.find((ref) => ref.id === sungRow?.id)
+    check(listed.length === rows.songs.length && sungRef?.builtinId === whole.builtinId && sungRef?.playCount === sungRow.playCount && sungRow.playCount >= 1 && same(sungRef?.bestScores, sungRow.bestScores) && listed.every((ref) => !('chart' in ref)), `it lists every song of the device by its number, with what the sung song remembers and nothing of a song itself (${listed.length} listed, ${rows.songs.length} songs; ${whole.title}: sung ${sungRef?.playCount} time(s))`)
 
     // Reset singing only.
     await tap(page, 'data-reset-voice')
@@ -1414,7 +1570,7 @@ const WALK = {
     if (!setUpAgain) throw new Error('after the reset of singing the set-up did not open')
     // The screen that made the reset is gone before its "done" line can be read, so the line is said here.
     const landed = await textOf(page, 'start-notice')
-    check(!!landed, `and the set-up says what was just done, in place of the screen that did it ("${landed}")`)
+    check(landed === 'Singing training data reset.' && (await page.getByTestId('start-notice').getAttribute('role')) === 'status', `and the set-up says what was just done, in place of the screen that did it ("${landed}")`)
 
     // Back to the guitar side to reach Settings, and the backup goes back in.
     await tap(page, 'start-back-to-guitar')
@@ -1432,9 +1588,14 @@ const WALK = {
     const lost = changedTables(beforeReset.singing, rows.singing)
     check(lost.length === 0, `after the import the singing is back, row for row (${countsOf(rows.singing)})${lost.length ? `; not as before: ${lost.join(', ')}` : ''}`)
     await guitarAsItWas(device, 'after the import')
-    // What was sung is back with the rows (the run and the song's item, above). The song rows themselves
-    // are not in a backup, so an import leaves them as it finds them.
+    // What was sung is back with the rows (the run and the song's item, above). A backup holds no songs,
+    // but it lists them, and says for each bundled song what its row remembered: the import finds the
+    // song here and puts that back on its row. Without it a level the singer had sung well read "Not
+    // sung yet" beside the run that says otherwise.
     check(sameSongs(rows), `the songs to sing are there, each under the number its runs know it by (${sungSongs(rows).length} songs)`)
+    const memory = (from) => sungSongs(from).map((s) => [s.id, s.playCount, s.lastLevel, s.bestScores])
+    const forgotten = sungSongs(rows).filter((song, i) => !same(memory(rows)[i], memory(beforeReset)[i]))
+    check(remembered >= 1 && forgotten.length === 0, `and what each remembered is back with the backup: how often it was sung, the level sung last and its best runs (${remembered} song(s) had been sung${forgotten.length ? `; not as before: ${forgotten.map((song) => song.title).join(', ')}` : ''})`)
 
     // The singer is back on the screen too: Today, the library, and the song of the lesson that was left.
     await device.go('/')
@@ -1607,7 +1768,7 @@ async function pageText(rig, route, voice) {
 async function voiceCheck(rig) {
   log('the early proof: one sung exercise in the real player (/voice-check)')
 
-  // Hidden until the singing side is switched on: without the key the address is like any other that does not exist.
+  // Hidden from every device that has not stored the key, released or not: without it the address is like any other that does not exist.
   if (wanted('hidden')) {
     const hidden = await pageText(rig, '/voice-check', false)
     const nowhere = await pageText(rig, '/no-such-page', false)

@@ -107,8 +107,8 @@ npm run typecheck:tests   # the test files, which the app build leaves out
 `test:student` and `test:singer` build the app first. `E2E_OUTPUT=<folder>` sends their
 rendered takes and screenshots somewhere other than `e2e/output`. The singer's two parts run
 side by side (about nine minutes); `JOBS=1` runs them one after the other, and
-`ONLY=<part>` runs one part of the walk (`set-up`, `lessons`, `today`, `song`, `check`,
-`backup` …) or `proof` for the first part alone.
+`ONLY=<part>` runs one part of the walk (`first-screen`, `set-up`, `lessons`, `today`,
+`song`, `check`, `backup` …) or `proof` for the first part alone.
 
 Deploying is a static upload of `dist/`. The included GitHub Actions workflow runs the tests and
 publishes to GitHub Pages on every push to `main` (enable it once in *Settings → Pages →

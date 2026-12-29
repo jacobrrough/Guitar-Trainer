@@ -28,7 +28,11 @@ const LOOK_EVERY = 100
 /** How long "That is the note" stays before the next note is sung (ms). */
 const FOUND_PAUSE = 1600
 
-const linkClass = 'text-sm text-muted underline hover:text-slate-200'
+/**
+ * "Skip this for now", under the buttons: a line of text to the eye and 44 px high to a finger, as the
+ * links of the range finder are (RangeFinder.tsx). As bare text it was 24 px.
+ */
+const linkClass = 'inline-flex min-h-11 items-center text-sm text-muted underline hover:text-slate-200'
 
 /**
  * "Meet the note": the app sings a note, then the learner slides until their dot sits on the bar and

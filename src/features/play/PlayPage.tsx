@@ -9,7 +9,7 @@ import { useSong } from '../../db/useSongs'
 import { tuningLabel } from '../../music/tunings'
 import { getSettings, useSettings } from '../../app/settings'
 import { songPlayback } from '../../songs/playback'
-import { NotCountedCard } from './NotCountedCard'
+import { NotCountedCard, PlayerOverlay } from './NotCountedCard'
 import { runVerdict, type RunVerdict } from './runVerdict'
 import { useHeld } from './useHeld'
 import { recordSongPlay } from '../../training/coach'
@@ -64,6 +64,17 @@ function LevelPicker({
   )
 }
 
+/**
+ * The result of a song run, over the player. It lies in the player's own overlay (`PlayerOverlay`):
+ * where the card fits with room around it, it is in the middle of the lane area, to the pixel where it
+ * always was (an upright iPhone 15, a tablet, a desktop). Where it is taller than that area (a phone
+ * held sideways, an upright one 320 px wide), it starts at its first line and can be scrolled. Centred
+ * by the box, as it used to be, it stuck out above and below alike, and the stars and the score at its
+ * top could not be reached: 67 to 124 px of it on a phone held sideways.
+ *
+ * In between, a card that fits the area but not the margin around it (375 by 667) sits 5 px lower
+ * than it did, whole on the screen as before.
+ */
 export function ResultsOverlay({
   summary,
   levelIndex,
@@ -90,62 +101,60 @@ export function ResultsOverlay({
   const hit = summary.perfects + summary.goods
   const suggestion = summary.accuracy >= 0.9 && canUp ? 'up' : summary.accuracy < 0.6 && canDown ? 'down' : null
   return (
-    <div className="absolute inset-0 flex items-center justify-center overflow-y-auto bg-bg/85 p-4" data-testid="results">
-      <div className="w-full max-w-md rounded-2xl border border-line bg-panel p-5 text-center shadow-xl sm:p-6">
-        <div className="mb-2 text-4xl tracking-widest text-accent" aria-label={`${s} of 3 stars`}>
-          {'★'.repeat(s)}
-          <span className="text-line">{'★'.repeat(3 - s)}</span>
-        </div>
-        <div className="text-5xl font-bold tabular-nums">{summary.score.toLocaleString()}</div>
-        <div className="mt-1 text-sm text-muted">
-          {simple && summary.judged > 0
-            ? `${LEVELS[levelIndex].label} · ${hit} of ${summary.judged} notes`
-            : `${LEVELS[levelIndex].label} · ${Math.round(summary.accuracy * 100)}% accuracy`}
-        </div>
-        {simple && (
-          <details className="mt-1 text-xs text-muted">
-            <summary className="cursor-pointer">Details</summary>
-            <span>{Math.round(summary.accuracy * 100)}% accuracy</span>
-          </details>
-        )}
-        <dl className="mt-5 grid grid-cols-4 gap-2 text-sm">
-          {[
-            ['Perfect', summary.perfects, 'text-green-300'],
-            ['Good', summary.goods, 'text-amber-200'],
-            ['Missed', summary.misses, 'text-red-300'],
-            ['Best streak', summary.maxStreak, 'text-slate-100'],
-          ].map(([label, value, color]) => (
-            <div key={label as string} className="rounded-lg bg-panel-2 p-2">
-              <dt className="text-[11px] uppercase tracking-wide text-muted">{label}</dt>
-              <dd className={cx('text-xl font-semibold tabular-nums', color as string)}>{value as number}</dd>
-            </div>
-          ))}
-        </dl>
-        {loop && <p className="mt-4 text-sm font-medium text-accent">{loop.message}</p>}
-        {!loop && suggestion === 'up' && up !== null && <p className="mt-4 text-sm text-green-200">Great run! You are ready for {LEVELS[up].label}.</p>}
-        {!loop && suggestion === 'down' && down !== null && <p className="mt-4 text-sm text-amber-200">Tough one. Try {LEVELS[down].label} or slow the song down.</p>}
-        <div className="mt-5 flex flex-wrap justify-center gap-2">
-          {loop ? (
-            <Button variant="primary" onClick={loop.onAgain} data-testid="loop-again">
-              <RotateCcw className="h-4 w-4" /> Go again
-            </Button>
-          ) : (
-            <Button variant="primary" onClick={onRetry}>
-              <RotateCcw className="h-4 w-4" /> Play again
-            </Button>
-          )}
-          {up !== null && (
-            <Button onClick={() => onLevel(up)} variant={!loop && suggestion === 'up' ? 'primary' : 'secondary'}>
-              Level up
-            </Button>
-          )}
-          {down !== null && <Button onClick={() => onLevel(down)}>Easier</Button>}
-          <Link to="/songs">
-            <Button variant="ghost">Songs</Button>
-          </Link>
-        </div>
+    <PlayerOverlay testId="results">
+      <div className="mb-2 text-4xl tracking-widest text-accent" aria-label={`${s} of 3 stars`}>
+        {'★'.repeat(s)}
+        <span className="text-line">{'★'.repeat(3 - s)}</span>
       </div>
-    </div>
+      <div className="text-5xl font-bold tabular-nums">{summary.score.toLocaleString()}</div>
+      <div className="mt-1 text-sm text-muted">
+        {simple && summary.judged > 0
+          ? `${LEVELS[levelIndex].label} · ${hit} of ${summary.judged} notes`
+          : `${LEVELS[levelIndex].label} · ${Math.round(summary.accuracy * 100)}% accuracy`}
+      </div>
+      {simple && (
+        <details className="mt-1 text-xs text-muted">
+          <summary className="cursor-pointer">Details</summary>
+          <span>{Math.round(summary.accuracy * 100)}% accuracy</span>
+        </details>
+      )}
+      <dl className="mt-5 grid grid-cols-4 gap-2 text-sm">
+        {[
+          ['Perfect', summary.perfects, 'text-green-300'],
+          ['Good', summary.goods, 'text-amber-200'],
+          ['Missed', summary.misses, 'text-red-300'],
+          ['Best streak', summary.maxStreak, 'text-slate-100'],
+        ].map(([label, value, color]) => (
+          <div key={label as string} className="rounded-lg bg-panel-2 p-2">
+            <dt className="text-[11px] uppercase tracking-wide text-muted">{label}</dt>
+            <dd className={cx('text-xl font-semibold tabular-nums', color as string)}>{value as number}</dd>
+          </div>
+        ))}
+      </dl>
+      {loop && <p className="mt-4 text-sm font-medium text-accent">{loop.message}</p>}
+      {!loop && suggestion === 'up' && up !== null && <p className="mt-4 text-sm text-green-200">Great run! You are ready for {LEVELS[up].label}.</p>}
+      {!loop && suggestion === 'down' && down !== null && <p className="mt-4 text-sm text-amber-200">Tough one. Try {LEVELS[down].label} or slow the song down.</p>}
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
+        {loop ? (
+          <Button variant="primary" onClick={loop.onAgain} data-testid="loop-again">
+            <RotateCcw className="h-4 w-4" /> Go again
+          </Button>
+        ) : (
+          <Button variant="primary" onClick={onRetry}>
+            <RotateCcw className="h-4 w-4" /> Play again
+          </Button>
+        )}
+        {up !== null && (
+          <Button onClick={() => onLevel(up)} variant={!loop && suggestion === 'up' ? 'primary' : 'secondary'}>
+            Level up
+          </Button>
+        )}
+        {down !== null && <Button onClick={() => onLevel(down)}>Easier</Button>}
+        <Link to="/songs">
+          <Button variant="ghost">Songs</Button>
+        </Link>
+      </div>
+    </PlayerOverlay>
   )
 }
 

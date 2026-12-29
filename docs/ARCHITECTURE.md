@@ -230,7 +230,11 @@ No screen passes a flag, so none can forget one. The renderer follows the same r
 (`resize`, `draw`, `width`) and draw height as pitch: each note a bar as long as it
 lasts, a dot for the singer's voice on the same hit line, the sung part of a bar
 filling in. The words and small rules of the Player that differ between the two
-(guide switch, notices, detector range) are in `playerLabels.ts`.
+(guide switch, notices, detector range) are in `playerLabels.ts`. For both, the canvas
+is an image with a name and the result card appears in a live region, so a screen
+reader is told what is on screen and how the run ended. A card over the Player lies in
+`PlayerOverlay` (`features/play/NotCountedCard.tsx`): taller than the lane area, it
+starts at its first line and can be scrolled.
 
 **The app's own sound for singing.** A sung chart lists the notes the app itself
 sounds on the scored track (`chart.voice.cues`: the starting note, the guide's turns
@@ -379,11 +383,13 @@ range finder, "Meet the note"), as the guitar course runs its tuner.
   by `features/play/voice/e2eVoiceFixtures.test.ts`: in tune an octave below the lanes
   must count, 150 cents flat must be heard and count for nothing, silence and the
   app's scored track alone must be "nothing was scored", and the guide track fed back
-  must be known for the app's own sound. Then it walks the singing side in nine named
-  parts, each on a fresh device: the guitar first, the set-up with a measured range
-  and without the microphone, the first three lessons, a day's plan, a song, the
-  weekly check, a backup with a reset and a restore, and back to the guitar, whose
-  rows are read again at the end of every part. A part that starts in the middle asks
+  must be known for the app's own sound. Then it walks the singing side in ten named
+  parts, each on a fresh device: the first screen (a new device without the key, one
+  tap to the singing set-up; a device that only sings, one tap back from the guitar
+  set-up), the guitar first, the set-up with a measured range and without the
+  microphone, the first three lessons, a day's plan, a song, the weekly check, a
+  backup with a reset and a restore, and back to the guitar, whose rows are read
+  again at the end of every part that has a guitar learner. A part that starts in the middle asks
   the hidden page for seeded learners, which refuse a device that already has one.
   `ONLY=<part>` runs one part, `JOBS=1` the two parts one after the other,
   `SKIP_TAKES=1` reuses rendered takes, and `E2E_OUTPUT` sends the rendered takes

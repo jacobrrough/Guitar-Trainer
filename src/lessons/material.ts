@@ -104,11 +104,15 @@ export interface LessonVocalSong extends LessonSong {
 
 /**
  * The song of a singing lesson as this singer sings it: the level the lesson names, in the key that
- * suits their range and their own "Lower" or "Higher" for the song. Before a range is known the song
- * stays where it is written.
+ * suits their range and their own "Lower" or "Higher" for the song.
  *
  * It is the arrangement the song screen builds for the same singer and level (`vocalRunFor`), without
  * its sound. Throws for an id that is not a song to sing.
+ *
+ * No screen calls this. The simulation of the lesson material does, and what it sings it sings with a
+ * range. Given no singer the song is left where it is written, which no screen does: a screen without
+ * a stored range sings in the starting range of a lower voice. A new caller has to hand the range in
+ * (docs/SINGING.md §12).
  */
 export function lessonVocalSong(play: LessonPlay, singer: SingerKey = {}): LessonVocalSong {
   const song = vocalSong(play.songId)

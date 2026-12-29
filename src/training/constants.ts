@@ -181,7 +181,7 @@ export const CHECKPOINT_MIN_SESSIONS = 3
 export const MONTHLY_MIN_DAYS = 28
 export const TEST_PASS: { minAccuracy: number; maxMedianMs: number; maxStdevMs: number } = { minAccuracy: 0.85, maxMedianMs: 30, maxStdevMs: 60 }
 /**
- * What passes a sung check (docs/SINGING.md §12.10). A note that is hit was sung in tune for most of its
+ * What passes a sung check (docs/SINGING.md §3, "Results"). A note that is hit was sung in tune for most of its
  * length. A singer who is inside the band on every note, but only just, earns "good" on each (0.8 a
  * note): that is a pass, so the mark is 0.8 and not the 0.85 of a clean round.
  * The two timing limits are set out of reach on purpose: when a sung note begins is measured, but it is

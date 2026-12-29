@@ -168,7 +168,10 @@ export function prepareVocalRun(song: VocalSong, options: ArrangeOptions): Promi
 
 /** What places a song for one singer: their range, and their own "Lower" or "Higher" for this song. */
 export interface SingerKey {
-  /** Absent before the range has been found: the song then stays where it is written. */
+  /**
+   * The singer's range. The screens always give one (the stored range, else the starting range of a
+   * lower voice). Left out, the song stays where it is written and is said to fit: no screen asks so.
+   */
   range?: RangeEdges
   /** Semitones, -3 to 3; absent = the key chosen for the range. */
   nudge?: number

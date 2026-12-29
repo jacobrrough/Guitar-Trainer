@@ -36,7 +36,7 @@ const TABLE: Row[] = [
   ['voice.pitch.alone', 'Stay in tune on your own', 4, ['voice.pitch.hold', 'voice.interval.leaps'], 'pitch', 'voiceEcho', 60],
 ]
 
-/** The ladders of §6: for each step its band in cents and its bonus, and the semitones it needs where §12 gives a number. */
+/** The ladders of §6 ("Skills"): for each step its band in cents and its bonus, and the semitones it needs where the list there gives a number. */
 const LADDERS: Record<string, [band: number, bonus: number, span?: number][]> = {
   'voice.pitch.match': [[80, 0], [65, 12], [50, 20], [35, 28]],
   'voice.pitch.hold': [[65, 0], [50, 8], [50, 16], [35, 24]],

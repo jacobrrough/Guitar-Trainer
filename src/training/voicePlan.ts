@@ -1,6 +1,7 @@
 /**
  * What is different about a singer's day, in one place: the options the Coach hands the planner for a
- * voice, and the few rules a voice has that a guitar does not (docs/SINGING.md §5, §6 and §12).
+ * voice, and the few rules a voice has that a guitar does not (docs/SINGING.md §5, "The key the Coach
+ * lowers", and §6, "How each Coach rule applies").
  *
  * Everything here is pure. coach.ts reads and writes the database; this file only decides, so each
  * rule can be read, and broken in a test, without one.
@@ -8,6 +9,7 @@
 import { songKey, type VocalSong } from '../songs/vocal'
 import { isTestDue, type CheckCopy, type CheckpointOptions } from './assessment'
 import { PLACEMENT_PASS_MIN_RATING, VOICE_TEST_PASS } from './constants'
+import { VOICE_MAX_BARS } from './exercises/voice/builder'
 import { newSkillState, stepWithin } from './learner'
 import { VOICE_PLANNER_COPY, maxStepFor, sungLevelName, type PlannerInput, type SessionTemplate } from './planner'
 import type { Attempt, AttemptResult, InstrumentId, Milestone, MilestoneType, Prefs, Profile, SessionPlan, SkillState, SongItemState, SongSummary, VoiceProfile, VoiceRange } from './types'
@@ -47,8 +49,12 @@ export const VOICE_SONG_SPEEDS = [1]
 /**
  * How long a sung round is written out, in bars. No longer: a voice needs its rests. And no shorter:
  * four bars of a long held note are one note, and one note is no sample of anything.
+ *
+ * It is the builder's own limit, not a second number that agrees with it: the planner fits its rounds
+ * to this length, and a plan that counted on more bars than the builder writes out would show minutes
+ * nobody sings.
  */
-export const VOICE_ROUND_BARS = 8
+export const VOICE_ROUND_BARS = VOICE_MAX_BARS
 
 /** The options of `planSession` that a voice sets. Everything else is planned as for any instrument. */
 export type VoicePlanOptions = Required<Pick<PlannerInput, 'idPrefix' | 'warmupCategories' | 'maxBars' | 'minBars' | 'templates' | 'songSpeeds' | 'copy' | 'sameDrillBy' | 'loopWeakBars' | 'finishedTakeTurns' | 'maxSteps'>> &
@@ -56,7 +62,12 @@ export type VoicePlanOptions = Required<Pick<PlannerInput, 'idPrefix' | 'warmupC
 
 /**
  * How far up each ladder this voice can go: a small range does not hold a slide to the octave or a
- * jump of a sixth. Without a range every step is within reach.
+ * jump of a sixth.
+ *
+ * The Coach and the skill map hand in the range the singer sings in (`rangeToSingIn` in coach.ts: the
+ * stored range, else the starting range of a lower voice), so the plan and the map end a ladder on
+ * the same step. Handed no range at all, the answer is still "every step": a new caller has to put the
+ * range in first.
  */
 export function voiceMaxSteps(range?: Pick<VoiceRange, 'low' | 'high'>): Record<string, number> {
   return Object.fromEntries(VOICE_SKILLS.filter((s) => (s.steps?.length ?? 0) > 0).map((s) => [s.id, maxStepFor(s, range)]))
@@ -195,15 +206,17 @@ export function coachOffersSong(song: VocalSong, voice: VoiceProfile, ratingOf: 
   return (song.needs ?? []).every((id) => ratingOf(id) >= SONG_NEEDS_RATING)
 }
 
-/** At least this many top notes of one run came out low... */
+/**
+ * At least this many top notes of one run came out low... (Two such runs in a row move the song down:
+ * the Coach asks this of the run it is handed and of the one before it, `lowerKeyIfTooHigh` in coach.ts.
+ * There is no count of runs to set here.)
+ */
 export const KEY_TOO_HIGH_TOP_MISSES = 2
 /**
  * ...and the share of the top notes that came out low is at least this far above the share of the
  * notes under them that were missed: clearly the top, not the whole tune.
  */
 export const KEY_TOO_HIGH_MARGIN = 0.25
-/** This many such runs in a row move the song down. */
-export const KEY_TOO_HIGH_RUNS = 2
 
 /** A count the tracker reported: a whole number from 0 up. Anything else is no count. */
 const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0

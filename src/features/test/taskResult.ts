@@ -5,7 +5,7 @@
  *
  * A function that takes an instrument answers for the guitar when none is given, in the words the
  * guitar screens have always used. A singer's words name no tempo in numbers, no percent and no
- * milliseconds: when a sung note begins is no part of a sung result (docs/SINGING.md §12.10).
+ * milliseconds: when a sung note begins is no part of a sung result (docs/SINGING.md §3, "Results").
  */
 import type { VoiceChart } from '../../chart/types'
 import { DEFAULT_RANGES, type RangeAroundEasy } from '../../music/keys'

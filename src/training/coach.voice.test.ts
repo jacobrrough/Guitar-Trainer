@@ -7,6 +7,7 @@
  * and the store, as the screens do.
  */
 import 'fake-indexeddb/auto'
+import { readFileSync } from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getSettings, updateSettings, type AppSettings } from '../app/settings'
 import { db } from '../db/db'
@@ -55,7 +56,8 @@ import { SKILLS } from './skills'
 import { getSession, listTests, loadLearnerModel, loadProfile, peekProfile, recentAttempts, resetTrainingData, saveProfile, saveSession } from './store'
 import { completeTestBlock, saveFinishedTest } from './testBlocks'
 import type { AttemptResult, Block, ExerciseBlock, ExerciseParams, Profile, SessionRecord, SkillState, SongBlock, SongItemState, SongSummary, TestBlock, TestTask, VoiceRange } from './types'
-import { GENTLE_DAY_LINE, MOVED_DOWN, VOICE_CHECK_HEARD_ITSELF, VOICE_ONLY_WEEKLY_CHECK, lowerKeyNudge, satHigh, voiceCheckOptions, voiceIsSetUp } from './voicePlan'
+import * as voicePlan from './voicePlan'
+import { GENTLE_DAY_LINE, MOVED_DOWN, VOICE_CHECK_HEARD_ITSELF, VOICE_ONLY_WEEKLY_CHECK, lowerKeyNudge, satHigh, voiceCheckOptions, voiceIsSetUp, voiceMaxSteps, voicePlanOptions } from './voicePlan'
 import { loadVoiceProfile, saveVoiceRange, setKeyNudge } from './voiceProfile'
 
 // The guitar wizard also installs the bundled guitar songs, which renders audio. Not what is tested here.
@@ -327,6 +329,20 @@ describe('the range a singer sings in', () => {
     const lower = rangeToSingIn({})
     const wide = VOCAL_SONGS.filter((song) => !songKey(song, lower).fits).map((song) => song.id)
     expect(wide.sort()).toEqual(['sing-amazing-grace', 'sing-happy-birthday', 'sing-london-bridge', 'sing-twinkle'])
+  })
+
+  it('is what the skill map on Progress ends the ladders by, so the map names no step the plan never reaches', () => {
+    // A singer without a stored range (a backup edited by hand makes one): the day is planned for the
+    // starting range of a lower voice, where the slides stop at their second step.
+    const plan = voicePlanOptions(rangeToSingIn({})).maxSteps
+    expect(voiceMaxSteps(rangeToSingIn({}))).toEqual(plan)
+    expect(plan['voice.range.slides']).toBe(1)
+    // Handed the missing range as missing, the map read "every step" and named a third step for that singer.
+    expect(voiceMaxSteps(undefined)['voice.range.slides']).toBe(2)
+    // So the page asks as the Coach asks. Read from its source: the page itself is drawn from a live database.
+    const page = readFileSync(new URL('../features/progress/ProgressPage.tsx', import.meta.url), 'utf8')
+    const handedToTheMap = page.match(/maxSteps=\{(.+)\}/)?.[1]
+    expect(handedToTheMap).toBe("instrument === 'voice' ? voiceMaxSteps(rangeToSingIn(model.profile.voice)) : undefined")
   })
 })
 
@@ -2034,6 +2050,12 @@ describe('a song that sits too high', () => {
     const third = await recordSongPlay(song, 2, high(at + 600_000).result, neverSynced, at + 600_000)
     expect(third.keyLowered).toBeFalsy()
     expect(await nudgeOf('sing-hot-cross-buns')).toBeUndefined()
+  })
+
+  it('has no number of runs to set: "twice in a row" is this run and the one before, and the rule has only the numbers it reads', () => {
+    // A count of runs was once exported beside the two numbers `satHigh` reads, and nothing read it:
+    // set to three, the song still moved after two. The Coach compares the run with the one before it.
+    expect(Object.keys(voicePlan).filter((name) => name.startsWith('KEY_TOO_HIGH')).sort()).toEqual(['KEY_TOO_HIGH_MARGIN', 'KEY_TOO_HIGH_TOP_MISSES'])
   })
 
   it('is moved down a little after two such runs in a row, before the level is taken back', async () => {

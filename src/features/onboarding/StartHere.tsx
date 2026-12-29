@@ -220,7 +220,8 @@ function VoicePhone({ headphones, onHeadphones, onContinue }: { headphones: bool
           </div>
         </Card>
       )}
-      <button type="button" className={cx(linkClass, 'mt-4')} onClick={onContinue}>
+      {/* A line of text to the eye and 44 px high to a finger (it was 24). The words stand where they stood: the space above them is now part of the link. */}
+      <button type="button" className={cx(linkClass, 'mt-1.5 py-2.5')} onClick={onContinue}>
         Continue without the microphone
       </button>
       {/* The singer's words, the same measurement. It writes what the Settings page writes. */}

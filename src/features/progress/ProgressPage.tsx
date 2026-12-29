@@ -4,7 +4,7 @@ import { voiceEnabled } from '../../app/features'
 import { isIOS } from '../../app/platform'
 import { useSettings } from '../../app/settings'
 import { Badge, Button, Card, PageHeader, cx } from '../../components/ui'
-import { updatePrefs } from '../../training/coach'
+import { rangeToSingIn, updatePrefs } from '../../training/coach'
 import { activeInstrument, courseFor, instrumentOf, skillsFor } from '../../training/instruments'
 import { exportTrainingData } from '../../training/store'
 import type { TestRecord } from '../../training/types'
@@ -282,8 +282,10 @@ export function ProgressPage() {
               skills={skills}
               course={courseFor(instrument)}
               scores={instrument === 'guitar' || !simple}
-              // A singer's step is named as far up its ladder as the easy notes of this moment have room for.
-              maxSteps={instrument === 'voice' ? voiceMaxSteps(model.profile.voice?.range) : undefined}
+              // A singer's step is named as far up its ladder as the easy notes of this moment have room for:
+              // the notes the Coach plans in (the starting notes of a lower voice where none are stored),
+              // so the map names no step the plan never reaches.
+              maxSteps={instrument === 'voice' ? voiceMaxSteps(rangeToSingIn(model.profile.voice)) : undefined}
             />
           </section>
 

@@ -63,9 +63,9 @@ What is in it (`SINGING.md` has the detail):
   progress and settings for a singer.
 - A browser proof (`npm run test:singer`): one sung exercise in the real player, sung in
   tune, flat and not at all, with and without the app's own sound in the microphone; and a
-  walk through the whole singing side in nine parts, each on a fresh device: the set-up, the
-  first three lessons, a day's plan, a song, the weekly check, a backup with a reset and a
-  restore, and back to the guitar with every guitar row unchanged.
+  walk through the whole singing side in ten parts, each on a fresh device: the first
+  screen, the set-up, the first three lessons, a day's plan, a song, the weekly check, a
+  backup with a reset and a restore, and back to the guitar with every guitar row unchanged.
 
 Left out on purpose:
 
@@ -115,7 +115,9 @@ What the release changed (the record of the step, for whoever takes it back or r
   source and holds that the release alone does not open the hidden page. The test files that say what the screens do with the side
   on and off switch it by hand, so they hold whatever the flag says
   (`wizardState.test.ts`, `songs.test.ts`, `dataSection.test.ts`,
-  `importConfirm.test.ts`).
+  `importConfirm.test.ts`). In the browser, the part `first-screen` of `e2e/singer.mjs`
+  opens a new device without the key and finds the line to singing on it: with the
+  flag set back, that part fails.
 - The hidden page `/voice-check` stayed hidden: it is registered by the stored key
   (`voicePreviewKey()`), not by the release, so the check of `e2e/singer.mjs` that the page
   does not exist without the key holds as it did. Its seeded learners refuse a device
