@@ -138,7 +138,13 @@ Next for singing:
    24 kHz and below, with `VOICE.hopSamples` and `VOICE.windowCentreSamples` following).
    It changes the guitar's detector as well and needs a real headset to judge.
 4. **The tunes against a score**, and the guide voice by ear.
-5. The skills left out above, once the tracker can measure what they need.
+5. **Small leftovers from the review**, none of which blocks a singer: on Progress the streak
+   tile counts runs only, so the day after "My voice is tired" it shows 1 where Today's streak
+   holds; the guide switch in the Player header is 40 by 32 px, under the 44 px of the other
+   singing controls; on a phone held sideways the guitar's lesson card and "did not count"
+   card can still be cut off at the top (the singer's cards scroll); at 320 px the guitar's
+   Progress tiles and lesson header still cut long text.
+6. The skills left out above, once the tracker can measure what they need.
 
 ## Next
 

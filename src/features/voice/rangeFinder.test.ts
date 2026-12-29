@@ -787,8 +787,8 @@ describe('the pitch a voice is measured against', () => {
   })
 })
 
-describe('the small links under the buttons', () => {
-  it('are 44 px high to a finger in "Meet the note" as in the range finder: one class for both', () => {
+describe('what a finger has to reach', () => {
+  it('the small links under the buttons are 44 px high in "Meet the note" as in the range finder: one class for both', () => {
     // "Skip this for now" in lesson 2 was bare text, 24 px high, while the range finder's links had been
     // made a line of text to the eye and 44 px to a finger (`min-h-11` is 2.75 rem). Read from the two
     // sources: the links are drawn by screens that hold the microphone.
@@ -796,6 +796,20 @@ describe('the small links under the buttons', () => {
     const finder = linkClassOf('RangeFinder.tsx')
     expect(finder?.split(' ')).toEqual(expect.arrayContaining(['inline-flex', 'min-h-11', 'items-center']))
     expect(linkClassOf('NoteMatch.tsx')).toBe(finder)
+  })
+
+  it('"Easy", "OK" and "Tight" after a round of slides are 44 px each way, on Today and in a lesson', () => {
+    // The three stand side by side as small buttons (32 px high), and a tap on one is stored at once:
+    // "Tight" takes a note off the top of the singer's easy notes. So each is 44 px each way
+    // (`min-h-11 min-w-11`), on both screens that ask. Read from the two sources, as above.
+    for (const [file, id] of [['../today/BlockRunner.tsx', 'felt-'], ['../lessons/PlayerSteps.tsx', 'lesson-felt-']]) {
+      const button = readFileSync(new URL(file, import.meta.url), 'utf8')
+        .split('\n')
+        .filter((line) => line.includes('data-testid={`' + id + '$'))
+      expect(button, file).toHaveLength(1)
+      const classes = button[0].match(/<Button [^>]*className="([^"]+)"/)?.[1].split(' ') ?? []
+      expect(classes, file).toEqual(expect.arrayContaining(['min-h-11', 'min-w-11']))
+    }
   })
 })
 

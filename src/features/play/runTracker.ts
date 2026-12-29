@@ -49,7 +49,7 @@ export interface RunTracker {
   stateOfNote(noteId: number): NoteState | undefined
   /** Sung runs: how far a note is filled, and what was the matter with it. */
   progressOf?(noteId: number): NoteProgress | undefined
-  /** Sung runs: the app's own cue was heard through the microphone (see `VoiceTracker.ownSoundHeard`). */
+  /** Sung runs: the app's own sound was heard through the microphone: the count-in clicks at one steady lag, or a cue (see `VoiceTracker.ownSoundHeard`). */
   ownSoundHeard?(): boolean
   summary(): ScoreSummary
   toAttemptResult(opts: { playedTempo: number; targetTempo: number; speed: number; durationSec: number }): AttemptResult

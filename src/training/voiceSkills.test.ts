@@ -1,3 +1,4 @@
+import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { MIN_RANGE_SPAN } from '../music/keys'
 import { RATING_HEADROOM } from './constants'
@@ -46,6 +47,93 @@ const LADDERS: Record<string, [band: number, bonus: number, span?: number][]> = 
   'voice.interval.leaps': [[65, 0, 5], [50, 6, 7], [50, 12, 9], [50, 18, 12]],
   'voice.pitch.alone': [[50, 0], [50, 10], [35, 20]],
 }
+
+const ROOT = new URL('../../', import.meta.url)
+
+/** docs/SINGING.md by its numbered sections ("## 6. Skills, exercises and the Coach"): the text of each, heading included. */
+function singingDocument(): Map<number, string> {
+  const sections = new Map<number, string>()
+  let current: number | null = null
+  for (const line of readFileSync(new URL('docs/SINGING.md', ROOT), 'utf8').split('\n')) {
+    const heading = line.match(/^## (\d+)\. /)
+    if (heading) current = Number(heading[1])
+    if (current !== null) sections.set(current, `${sections.get(current) ?? ''}${line}\n`)
+  }
+  return sections
+}
+
+/** Every file of code and of the browser checks, as paths from the repository's root. */
+function codeFiles(folder: string): string[] {
+  return readdirSync(new URL(folder, ROOT), { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) return entry.name === 'output' || entry.name === 'node_modules' ? [] : codeFiles(`${folder}${entry.name}/`)
+    return /\.(ts|tsx|mjs)$/.test(entry.name) ? [`${folder}${entry.name}`] : []
+  })
+}
+
+/**
+ * What a comment cites of docs/SINGING.md: the words that follow the file's name, up to the end of the
+ * bracket or the sentence. A comment runs over lines, so the line breaks and their comment marks are
+ * taken out first.
+ */
+function citationsOf(source: string): string[] {
+  const text = source.replace(/\n\s*(\*|\/\/) ?/g, ' ')
+  return [...text.matchAll(/SINGING\.md([^)\n]*?)(?=\)|\. |: |$)/gm)].map((found) => found[1])
+}
+
+/** What is wrong with one citation, in words; nothing when it names what the document has. */
+function staleIn(cited: string, sections: Map<number, string>): string[] {
+  const wrong: string[] = []
+  // The document once had numbered paragraphs ("§12.10", "13.11"). It has none now, so such a number leads nowhere.
+  for (const [paragraph] of cited.matchAll(/\d+\.\d+/g)) wrong.push(`${paragraph} is a paragraph number, and the document has none`)
+  const numbers = [...cited.matchAll(/(?:§|sections? |and )\s*(\d+)(?!\.\d)/g)].map((found) => Number(found[1]))
+  for (const n of numbers) if (!sections.has(n)) wrong.push(`there is no section ${n}`)
+  const cites = numbers.filter((n) => sections.has(n))
+  for (const [, words] of cited.matchAll(/"([^"]+)"/g)) {
+    if (cites.length > 0 && !cites.some((n) => sections.get(n)!.includes(words))) wrong.push(`"${words}" is not in section ${cites.join(' or ')}`)
+  }
+  return wrong
+}
+
+/**
+ * Comments point into the singing document by section, and some by a heading in that section as well.
+ * The document was once renumbered under them, and for a while six comments named paragraphs that were
+ * no longer there. A citation is only worth having while it leads somewhere.
+ */
+describe('what the code cites of docs/SINGING.md', () => {
+  const sections = singingDocument()
+
+  it('is read from a document with thirteen numbered sections', () => {
+    expect([...sections.keys()]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+  })
+
+  it('names a section the document has, and a heading that stands in that section', () => {
+    const stale: string[] = []
+    let cited = 0
+    for (const file of [...codeFiles('src/'), ...codeFiles('e2e/')]) {
+      for (const citation of citationsOf(readFileSync(new URL(file, ROOT), 'utf8'))) {
+        cited++
+        for (const wrong of staleIn(citation, sections)) stale.push(`${file}: "SINGING.md${citation}": ${wrong}`)
+      }
+    }
+    expect(stale).toEqual([])
+    // The search itself still finds the citations: forty when this was written.
+    expect(cited).toBeGreaterThanOrEqual(30)
+  })
+
+  it('knows a stale citation when it sees one', () => {
+    // The file's name is put together here, so that these lines are not read as citations themselves.
+    const doc = `docs/${'SINGING'}.md`
+    const wrongWith = (comment: string) => citationsOf(comment).flatMap((citation) => staleIn(citation, sections))
+    expect(wrongWith(` * What passes a sung check (${doc} §12.10). A note`)).toHaveLength(1)
+    expect(wrongWith(`// every sung run is at 440 (${doc}, 13.11). A range`)).toHaveLength(1)
+    expect(wrongWith(` * the Coach (${doc} §14).`)).toEqual(['there is no section 14'])
+    expect(wrongWith(` * no part of a sung result (${doc} §4, "Results").`)).toEqual(['"Results" is not in section 4'])
+    // Over two lines of a comment, and two sections in one bracket: each heading in one of the two.
+    expect(wrongWith(` * a guitar does not (${doc} §5, "The key the Coach\n * lowers", and §6, "How each Coach rule applies").`)).toEqual([])
+    expect(wrongWith(` * no part of a sung result (${doc} §3, "Results").`)).toEqual([])
+    expect(wrongWith(` * the singer's words follow ${doc} §7 and §10: no numbers`)).toEqual([])
+  })
+})
 
 describe('voice skills', () => {
   it('are the twelve skills of the design, in its order, each as its row says', () => {
@@ -182,6 +270,24 @@ describe('voice skills', () => {
         expect(label, s.id).not.toMatch(/^(the same|same|then|and|also|as before)\b/i)
       }
     }
+  })
+
+  it('are the rows of the table in the document, which is where the table above says it comes from', () => {
+    // | voice.interval.triad | Chord notes up to the top | 2 | thirds, slides | range | T 72/60/92/60, quarters | voicePattern |
+    // A skill is named there by the last word of its id; "T" is a tempo skill, "S" a step skill.
+    const short = (id: string) => id.slice(id.lastIndexOf('.') + 1)
+    const rows = singingDocument()
+      .get(6)!
+      .split('\n')
+      .filter((line) => line.startsWith('| voice.'))
+      .map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()))
+    const written = rows.map(([id, name, tier, needs, category, pace, generator]) => {
+      const numbers = (pace.match(/^[TS] ([\d/]+)/)?.[1] ?? '').split('/').map(Number)
+      return [id, name, Number(tier), needs === 'none' ? [] : needs.split(', '), category, generator, pace.startsWith('S ') ? numbers[0] : numbers]
+    })
+    expect(written).toEqual(TABLE.map(([id, name, tier, needs, category, generator, pace]) => [id, name, tier, needs.map(short), category, generator, pace]))
+    // The short names tell the skills apart: no two ids end in the same word.
+    expect(new Set(TABLE.map(([id]) => short(id))).size).toBe(TABLE.length)
   })
 
   it('are described in plain, kind words', () => {

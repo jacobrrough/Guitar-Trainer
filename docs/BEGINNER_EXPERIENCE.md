@@ -326,7 +326,7 @@ have a round, and nothing in a tool is scored.
 
 | # | Lesson | Learn | Try | Sing |
 |---|---|---|---|---|
-| 1 | Meet your voice | singing is speaking, held longer; you and your phone; it should never hurt | find your easy notes (the range finder) | |
+| 1 | Meet your voice | singing is speaking, held longer; you and your phone; it should never hurt | your easy notes, to keep or to find again (the range finder only for a singer who has none) | |
 | 2 | Meet the note | listen, hear it inside, then sing; under or over the note; high voice, low voice, same note | "Meet the note": hear a note and find it with your voice, three times, unscored | |
 | 3 | Match a note | reading the screen; my turn, your turn; breathe in the gap | four notes close to the easy note, each sung back and held | **Hot Cross Buns**, echoing each line on "la" |
 | 4 | Step up, step down | next-door notes 1, 2, 3; keep the air going on the way down | 1-2-3-2-1 after the app | Hot Cross Buns, echoing two lines at a time |
@@ -335,7 +335,7 @@ have a round, and nothing in a tool is scored.
 | 7 | Hold it steady | breathe low and quiet; steady air, not more air; feeling dizzy? stop and breathe | hold a note for four beats | Mary Had a Little Lamb, the whole tune |
 | 8 | Small jumps | skipping a note; hear the landing note first; land on it, without sliding | 1-3-5-3-1 from the first note alone | **Ode to Joy**, echoing two lines at a time |
 | 9 | Sliding higher, staying easy | the slide; cracks are normal; stop while it is easy | a small slide up and back, then "How did the slides feel?" | **When the Saints**, echoing two lines at a time |
-| 10 | Your first whole song | one note to start, then it is yours; headphones let you hear the guitar; what daily practice looks like | wider notes to match, as a warm-up | the goal song, whole, from one starting note, then **graduate** |
+| 10 | A whole song, start to finish | one note to start, then it is yours; headphones let you hear the guitar; what daily practice looks like | wider notes to match, as a warm-up | the goal song, whole, from one starting note, then **graduate** |
 
 Songs open as the lessons finish: Hot Cross Buns after lesson 4, Mary Had a Little Lamb
 after 5, Ode to Joy after 6, Go Tell Aunt Rhody after 7, When the Saints and London

@@ -232,9 +232,12 @@ lasts, a dot for the singer's voice on the same hit line, the sung part of a bar
 filling in. The words and small rules of the Player that differ between the two
 (guide switch, notices, detector range) are in `playerLabels.ts`. For both, the canvas
 is an image with a name and the result card appears in a live region, so a screen
-reader is told what is on screen and how the run ended. A card over the Player lies in
-`PlayerOverlay` (`features/play/NotCountedCard.tsx`): taller than the lane area, it
-starts at its first line and can be scrolled.
+reader is told what is on screen and how the run ended. A singer's card over the Player
+lies in `PlayerOverlay` (`features/play/NotCountedCard.tsx`): taller than the lane area,
+as on a phone held sideways, it starts at its first line and can be scrolled. The
+guitar's song result does the same in a box of its own (`RESULT` in `PlayPage.tsx`),
+which leaves a card that fits the lane area exactly where it always lay; the guitar's
+lesson card and its "did not count" card are centred by the box as they always were.
 
 **The app's own sound for singing.** A sung chart lists the notes the app itself
 sounds on the scored track (`chart.voice.cues`: the starting note, the guide's turns

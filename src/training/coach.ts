@@ -1145,6 +1145,8 @@ export function recordLessonDrill(
  * "My voice is tired": ends the singer's day. Every block that is still open is skipped, exactly as a
  * single skipped block is: nothing is recorded, no rating moves, and the streak, the end of the session
  * and the count of days since the last check follow the rules they follow for any skipped block.
+ * One such day between two sung days holds the streak without counting as a practice day
+ * (`updateStreak` in store.ts).
  * The day is marked on the singing profile, so the Coach plans the next one short and gentle, and a
  * range changed later that day does not bring up a fresh plan.
  * Resolves to the session as it is stored afterwards. Only a singing session can be ended this way.

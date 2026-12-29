@@ -13,7 +13,7 @@ import { getSettings, updateSettings, type AppSettings } from '../app/settings'
 import { db } from '../db/db'
 import { CHECK_SEEDS } from '../features/dev/VoiceCheckPage'
 import { createDemoSong } from '../features/library/demoSong'
-import { DEFAULT_RANGES } from '../music/keys'
+import { DEFAULT_RANGES, MIN_RANGE_SPAN } from '../music/keys'
 import { COURSE } from '../lessons/course'
 import { finishLesson } from '../lessons/finish'
 import { completeLesson, courseProgress } from '../lessons/store'
@@ -343,6 +343,39 @@ describe('the range a singer sings in', () => {
     const page = readFileSync(new URL('../features/progress/ProgressPage.tsx', import.meta.url), 'utf8')
     const handedToTheMap = page.match(/maxSteps=\{(.+)\}/)?.[1]
     expect(handedToTheMap).toBe("instrument === 'voice' ? voiceMaxSteps(rangeToSingIn(model.profile.voice)) : undefined")
+  })
+
+  it('names on the map only steps whose exercise can be built, in every range a singer can have', () => {
+    // The map ends a ladder where `voiceMaxSteps` says. What says that a step can be sung is the
+    // builder: asked for the last step the map names it builds that step, every note inside the range,
+    // on any day; asked for the step above, it builds the same step again. A step that claimed a
+    // semitone less room than its pattern takes would be named on the map and could not be placed:
+    // the builder throws for a pattern wider than the range.
+    const ranges: Array<Pick<VoiceRange, 'low' | 'high' | 'easy'>> = [rangeToSingIn({})]
+    for (let span = MIN_RANGE_SPAN; span <= 14; span++) {
+      for (const low of [36, 48, 60, 86 - span]) ranges.push({ low, high: low + span, easy: low + Math.floor(span / 2) })
+    }
+    let ended = 0
+    for (const range of ranges) {
+      const map = voiceMaxSteps(range)
+      for (const skill of skillsFor('voice').filter((s) => s.steps)) {
+        const last = map[skill.id]
+        const cutShort = last < skill.steps!.length - 1
+        if (cutShort) ended++
+        for (const asked of cutShort ? [last, last + 1] : [last]) {
+          for (const seed of [0, 1, 2, 3, 4]) {
+            const where = `${skill.id}, step ${asked} asked, notes ${range.low} to ${range.high}, day ${seed}`
+            const generator = skill.generators[0]
+            const built = generateExercise(skill, generator, exerciseParams(skill, generator, skill.startTempo, { step: asked, bars: 8, seed, low: range.low, high: range.high, easy: range.easy }), DEFAULT_TUNING)
+            expect(built.params.step, where).toBe(last)
+            expect(built.chart.notes.length, where).toBeGreaterThan(0)
+            expect(built.chart.notes.every((n) => n.midi >= range.low && n.midi <= range.high), where).toBe(true)
+          }
+        }
+      }
+    }
+    // The ranges under an octave are among them: a ladder ended early is what this is about.
+    expect(ended).toBeGreaterThan(20)
   })
 })
 
@@ -2462,6 +2495,66 @@ describe('a tight or a tired voice', () => {
     // The day stays ended: a new range that evening does not bring up a fresh plan.
     await recordFelt('tight', at + 700_000)
     expect((await voiceDay()).id).toBe(day.id)
+  })
+
+  /**
+   * "Nothing is lost by a day of rest": one day ended with "My voice is tired" between two sung days
+   * holds the streak. The rule is `updateStreak` in store.ts; here it goes through the Coach, from the
+   * tap that ends the day to the first block sung on the next one. The streak before is 8.
+   */
+  describe('and the streak', () => {
+    /** Sings the first exercise of the day `now` falls on, as a singer who comes back does. */
+    const singTheWarmUp = async (now: Date) => {
+      vi.setSystemTime(now)
+      const day = await voiceDay(now)
+      const warm = exercisesOf(day)[0]
+      await completeExerciseBlock(day, warm, exerciseForBlock(warm, undefined, OCTAVE), clean(), neverSynced, now.getTime())
+      return day
+    }
+    const eightDaysRunning = async () => {
+      await singer('played', OCTAVE)
+      await saveProfile({ ...(await loadProfile('voice')), streak: 8, longestStreak: 8, lastSessionDate: '2026-11-08', sessionsSinceTest: 2 })
+    }
+
+    it('is held by one day of rest: sung again the next day, it carries on from the day before the rest', async () => {
+      await eightDaysRunning()
+      await markVoiceTired(await voiceDay(), at + 600_000)
+      // The rest day is no practice day: nothing counts it.
+      expect(await loadProfile('voice')).toMatchObject({ streak: 8, lastSessionDate: '2026-11-08', sessionsSinceTest: 2, voice: { tiredOn: TODAY } })
+      await singTheWarmUp(new Date(at + DAY))
+      // Nine, not one. And one more day towards the next check, not two.
+      expect(await loadProfile('voice')).toMatchObject({ streak: 9, longestStreak: 9, lastSessionDate: '2026-11-10', sessionsSinceTest: 3 })
+    })
+
+    it('counts a day that was sung on before it was ended as the day of singing it was', async () => {
+      await eightDaysRunning()
+      const day = await singTheWarmUp(NOW)
+      await markVoiceTired(day, at + 600_000)
+      expect(await loadProfile('voice')).toMatchObject({ streak: 9, lastSessionDate: TODAY, sessionsSinceTest: 3 })
+      await singTheWarmUp(new Date(at + DAY))
+      expect(await loadProfile('voice')).toMatchObject({ streak: 10, lastSessionDate: '2026-11-10', sessionsSinceTest: 4 })
+    })
+
+    it('is not held by two days: a day of rest and a day away end it', async () => {
+      await eightDaysRunning()
+      await markVoiceTired(await voiceDay(), at + 600_000)
+      await singTheWarmUp(new Date(at + 2 * DAY))
+      expect(await loadProfile('voice')).toMatchObject({ streak: 1, longestStreak: 8, lastSessionDate: '2026-11-11' })
+    })
+
+    it('is not held for a guitar player by a singer\'s day of rest', async () => {
+      // The mark is on the singing profile alone. A guitar streak goes by the days played, as ever.
+      await eightDaysRunning()
+      await guitarist()
+      await markVoiceTired(await voiceDay(), at + 600_000)
+      const later = new Date(at + 2 * DAY)
+      vi.setSystemTime(later)
+      const day = await guitarDay(later)
+      const first = exercisesOf(day)[0]
+      await completeExerciseBlock(day, first, exerciseForBlock(first), played(), synced, later.getTime())
+      // Last played on the 8th, back on the 11th: the guitar streak of 2 starts again.
+      expect(await loadProfile()).toMatchObject({ streak: 1, lastSessionDate: '2026-11-11' })
+    })
   })
 
   it('ends the plan that is stored for the day, also when the screen still holds one that was planned again since', async () => {

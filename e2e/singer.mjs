@@ -486,8 +486,12 @@ const TAKES = {
       await songAt(page, 6)
       early = await noticeOf(page)
     }, 'late-speaker')
-    // Said for whoever reads the log, not checked: the notice may come at the count-in or at the end.
-    log(`     the notice in the middle of the run: ${early ?? 'none yet'}`)
+    // What makes this take another one than `speaker`: the clicks came back too late for the player's
+    // own count-in rule, so nothing is said at the count-in. A speaker model that lost its delay would
+    // be told there, as any bare phone is, and the run would end as bleed without the late rule ever
+    // being asked. (Should the player one day ask the steady-lag rule at the count-in as well, the
+    // notice comes early, and this line has to ask for it instead.)
+    check(early === null, `a speaker that late is not known by the count-in rule of the player: no notice in the middle of the run (${early ?? 'none'})`)
     check(read.verdict === 'bleed' && read.cardVerdict === 'bleed', `the guide heard through a speaker a quarter of a second late, with the delay setting at 60 ms, does not count (${read.verdict}, card ${read.cardVerdict}; ${read.hits} of ${read.total} notes)`)
     check(/guide|speaker/.test(read.notice ?? '') && /headphones/i.test(read.notice ?? ''), `the notice says what to do ("${read.notice}")`)
     check((await storedSettings(page)).voiceHeadphones === false, '"I use headphones" is set back to off')
@@ -1031,7 +1035,7 @@ const WALK = {
     await tap(page, 'start-next')
     await on(page, 'start-headphones-no')
     await tap(page, 'start-headphones-no')
-    // A line of text to the eye; to a finger it has to be as high as a button (it was 20 px).
+    // A line of text to the eye; to a finger it has to be as high as a button (it was 24 px).
     const without = page.getByRole('button', { name: /continue without the microphone/i })
     const reach = (await without.boundingBox())?.height ?? 0
     check(reach >= 44, `"Continue without the microphone" is high enough for a finger (${Math.round(reach)} px, 44 at least)`)
