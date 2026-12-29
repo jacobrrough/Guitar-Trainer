@@ -5,9 +5,9 @@
  * Everything here is pure. coach.ts reads and writes the database; this file only decides, so each
  * rule can be read, and broken in a test, without one.
  */
-import { songKey, type VocalSong } from '../songs/vocal'
-import { VOICE_CHECK_OPTIONS, isTestDue, type CheckpointOptions } from './assessment'
-import { UNLOCK_RATING } from './constants'
+import { VOICE_LEVELS, songKey, type VocalSong } from '../songs/vocal'
+import { isTestDue, type CheckCopy, type CheckpointOptions } from './assessment'
+import { UNLOCK_RATING, VOICE_TEST_PASS } from './constants'
 import { newSkillState, stepWithin } from './learner'
 import { VOICE_PLANNER_COPY, maxStepFor, type PlannerInput, type SessionTemplate } from './planner'
 import type { Attempt, AttemptResult, InstrumentId, Milestone, MilestoneType, Prefs, Profile, SessionPlan, SkillState, SongItemState, SongSummary, VoiceProfile, VoiceRange } from './types'
@@ -113,11 +113,50 @@ export function voiceCheckDue(profile: Profile, now: number, gentle = false): 'c
 }
 
 /**
- * The options of `checkpointTasks` for a singer's weekly check: the sung pass mark, "Sing …" for
- * "Play …", rounds of at most eight bars, no "full speed" on the song task, and for every step
- * exercise the highest step this voice can hold, so no task asks for a slide or a jump the range has no
- * room for. (Where in the range a task is sung is not decided here: `exerciseForTask` places it when
- * the task is built, in the range of that moment.)
+ * The name of a level of a song to sing, as the song page gives it ("Whole tune"); undefined for a
+ * number that is no level. Read from the levels themselves, so a level renamed there is renamed in
+ * every word of a check, and there is no second list to keep in step.
+ */
+function sungLevelName(level: number): string | undefined {
+  return Number.isInteger(level) ? VOICE_LEVELS[level]?.name : undefined
+}
+
+/**
+ * A singer's words for a check. "Focus", "Retention" and "Stretch" are the Coach's own book-keeping: a
+ * singer is told what is sung, and nothing else. A song is named with its level as the song page names
+ * it, in its title ("Hot Cross Buns (Echo two lines)") and in the sentence that asks for it ("Sing Hot
+ * Cross Buns: Echo two lines."), never by a level number; and a task went "done well" or "not yet".
+ * A level that is no level of a song to sing leaves the song's name alone, never "undefined".
+ */
+const VOICE_CHECK_COPY: CheckCopy = {
+  focus: (skillName) => skillName,
+  retention: (skillName) => skillName,
+  song: (songTitle, level) => {
+    const name = sungLevelName(level)
+    return name === undefined ? songTitle : `${songTitle} (${name})`
+  },
+  // A song to sing has one speed, so nothing is said about speed, whatever is asked.
+  songInstructions: (verb, songTitle, level) => {
+    const name = sungLevelName(level)
+    return name === undefined ? `${verb} ${songTitle}.` : `${verb} ${songTitle}: ${name}.`
+  },
+  line: (taskTitle, passed) => `${taskTitle}: ${passed ? 'done well' : 'not yet'}`,
+  headline: (_type, passed, tasks) => `Check: ${passed} of ${tasks} done well`,
+}
+
+/**
+ * What a singer's weekly check has that the guitar's does not (docs/SINGING.md §6, "Checks"): the sung
+ * pass mark, "Sing …" for "Play …", rounds of at most eight bars, a song task that names no speed, and
+ * a singer's words. The same options word the report (`applyTestResults`). `voiceCheckOptions` adds
+ * what depends on the singer.
+ */
+export const VOICE_CHECK_OPTIONS: CheckpointOptions = { criteria: VOICE_TEST_PASS, verb: 'Sing', maxBars: VOICE_ROUND_BARS, songsHaveSpeeds: false, copy: VOICE_CHECK_COPY }
+
+/**
+ * The options of `checkpointTasks` for a singer's weekly check: `VOICE_CHECK_OPTIONS`, and for every
+ * step exercise the highest step this voice can hold, so no task asks for a slide or a jump the range
+ * has no room for. (Where in the range a task is sung is not decided here: `exerciseForTask` places it
+ * when the task is built, in the range of that moment.)
  */
 export function voiceCheckOptions(range?: Pick<VoiceRange, 'low' | 'high'>): CheckpointOptions {
   return { ...VOICE_CHECK_OPTIONS, paramsFor: (skill) => ((skill.steps?.length ?? 0) > 0 ? { maxStep: maxStepFor(skill, range) } : {}) }

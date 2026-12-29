@@ -4,7 +4,7 @@ import type { Chart, ChartNote } from '../../chart/types'
 import type { SongRecord } from '../../db/db'
 import { DEFAULT_RANGES } from '../../music/keys'
 import { loadVoiceProfile } from '../../training/voiceProfile'
-import { vocalRunFor } from './render'
+import { prepareVocalRunFor } from './render'
 import { VOCAL_TUNES } from './tunes'
 
 /** What a screen shows while the tracks of a song are being made. */
@@ -80,16 +80,19 @@ interface Wanted {
 }
 
 /**
- * Makes the run: the arrangement, the scored track and the guide voice on this thread (about a fifth
- * of a second on a laptop, a second or more on an old phone, so never inside a render), then the
- * chords from the guitar's own job, which runs in a worker where there is one. Resolves when both
- * tracks exist.
+ * Makes the run. Only the arrangement is made on this thread; the click, the cues, the guide voice,
+ * the chords and both WAV files are one job for the worker (`prepareVocalRunFor`), so the page keeps
+ * answering while "Getting your song ready" shows. Resolves when both tracks exist.
+ *
+ * It still starts after the paint and never inside a render: a browser without a worker, or one whose
+ * worker has failed, makes all of it on this thread (about a fifth of a second on a laptop, a second
+ * or more on an old phone).
  */
-function prepare(wanted: Wanted): Promise<VocalRunView> {
-  const placed = vocalRunFor(wanted.builtinId, { range: { low: wanted.low, high: wanted.high }, nudge: wanted.nudge }, wanted.level, wanted.onlyLine)
+async function prepare(wanted: Wanted): Promise<VocalRunView> {
+  const placed = await prepareVocalRunFor(wanted.builtinId, { range: { low: wanted.low, high: wanted.high }, nudge: wanted.nudge }, wanted.level, wanted.onlyLine)
   if (!placed) throw new Error(`Not a song to sing: ${wanted.builtinId}`)
   const { run, fits } = placed
-  return run.guide.then((guide) => ({ key: run.key, chart: run.chart, notes: run.chart.notes, audio: run.audio, guide, shift: run.shift, fits }))
+  return { key: run.key, chart: run.chart, notes: run.chart.notes, audio: run.audio, guide: await run.guide, shift: run.shift, fits }
 }
 
 /**

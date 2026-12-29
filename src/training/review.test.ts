@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { applySongAttempt, dueReviews, newSongItem, nextReview, songItemKey, startReview } from './review'
 import { newSkillState } from './learner'
+import { attemptPerformance } from './performance'
 import type { Attempt, LearnerModel } from './types'
 
 const DAY = 86400000
@@ -120,6 +121,47 @@ describe('song items remember speed and recent results', () => {
     const replay = applySongAttempt(started, attempt({ at: NOW + DAY }))
     expect(replay.intervalDays).toBe(2)
     expect(replay.nextReviewAt).toBe(NOW + 2 * DAY)
+  })
+})
+
+describe('the first review date and the last digit of a sum', () => {
+  // The Coach stores (perfects + 0.8 x goods) / notes with a run. Four fifths cannot be written exactly
+  // in floating point, so a run that is exactly nine tenths can come out as 0.8999999999999999.
+  const run = (perfects: number, goods: number, total: number, speed = 1): Attempt => {
+    const result = { ...attempt(), perfects, goods, misses: total - perfects - goods, total, speed, playedTempo: 100 * speed }
+    return { ...result, accuracy: attemptPerformance(result).acc }
+  }
+  const starts = (a: Attempt) => applySongAttempt(newSongItem(1, 1), a).nextReviewAt !== undefined
+
+  it('a run that is exactly nine tenths starts the review, though its sum comes out a digit under', () => {
+    // 13 clean notes, 4 only just, 1 not, of 18: 16.2 of 18. And 9 clean with 9 only just.
+    expect(run(13, 4, 18).accuracy).toBeLessThan(0.9)
+    expect(run(9, 9, 18).accuracy).toBeLessThan(0.9)
+    expect(applySongAttempt(newSongItem(1, 1), run(13, 4, 18))).toMatchObject({ intervalDays: 2, nextReviewAt: NOW + 2 * DAY })
+    expect(applySongAttempt(newSongItem(1, 1), run(9, 9, 18))).toMatchObject({ intervalDays: 2, nextReviewAt: NOW + 2 * DAY })
+    // One of the notes that only just counted is missed instead: really under the mark, and no review.
+    expect(starts(run(13, 3, 18))).toBe(false)
+    expect(starts(run(9, 8, 18))).toBe(false)
+    // Full speed is still asked for.
+    expect(starts(run(13, 4, 18, 0.85))).toBe(false)
+  })
+
+  it('starts the review for every mix of perfect, good and missed notes up to 200 exactly when 10 x perfects + 8 x goods reach 9 x notes', () => {
+    const off: string[] = []
+    for (let total = 1; total <= 200; total++) {
+      for (let goods = 0; goods <= total; goods++) {
+        for (let perfects = 0; perfects + goods <= total; perfects++) {
+          const inWholeNumbers = 10 * perfects + 8 * goods >= 9 * total
+          if (starts(run(perfects, goods, total)) !== inWholeNumbers && off.length < 5) off.push(`${perfects}+${goods}/${total}`)
+        }
+      }
+    }
+    expect(off).toEqual([])
+  })
+
+  it('a result with no number in it starts no review, as it never did', () => {
+    // The rule was always "at least nine tenths", and nothing that is no number is at least anything.
+    for (const accuracy of [Number.NaN, undefined as unknown as number]) expect(starts({ ...run(18, 0, 18), accuracy })).toBe(false)
   })
 })
 

@@ -12,7 +12,7 @@ import { voiceMaxSteps } from '../../training/voicePlan'
 import { ImportConfirm } from '../settings/ImportConfirm'
 import { pickBackup, restoreBackup, type PickedBackup } from '../settings/dataSection'
 import { importFlow, resetDone, resetSide, resetWarning, type ImportEvent, type ImportFlow, type ResetScope } from '../settings/importConfirm'
-import { bandCounts, practiceStreakDays, ratingSeries, weeklyMinutes } from './progressStats'
+import { bandCounts, checkAllWell, checkBadge, checkListWords, checkTally, practiceStreakDays, ratingSeries, weeklyMinutes } from './progressStats'
 import { MilestoneList } from './MilestoneList'
 import { SkillMap } from './SkillMap'
 
@@ -181,10 +181,12 @@ export function ProgressPage() {
   }
 
   const lastTest = tests?.[0]
+  // "Skill checks" or "Tests": the guitar's by the feedback setting, a singer's always the plain ones.
+  const listWords = checkListWords(instrument, simple)
 
   return (
     <div>
-      <PageHeader title="Progress" subtitle={simple ? 'Your skills, practice time and skill checks.' : 'Skills, practice time and test history.'} />
+      <PageHeader title="Progress" subtitle={listWords.subtitle} />
       {!model || !attempts || !stats ? (
         <p className="text-sm text-muted" role="status">
           Loading progress…
@@ -196,7 +198,7 @@ export function ProgressPage() {
             <Tile label="This week" value={`${Math.round(stats.thisWeek)} min`} />
             <Tile label="Skills" value={`${stats.mastered} / ${stats.solid} / ${stats.total}`} sub={simple ? 'mastered / strong / total' : 'mastered / solid / total'} />
             <Tile
-              label={simple ? 'Last skill check' : 'Last test'}
+              label={listWords.last}
               value={lastTest ? new Date(lastTest.at).toLocaleDateString() : 'None yet'}
               sub={lastTest?.report.headline}
             />
@@ -211,27 +213,23 @@ export function ProgressPage() {
             </Card>
             <Card>
               <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted">
-                <Award size={16} aria-hidden /> {simple ? 'Skill checks' : 'Tests'}
+                <Award size={16} aria-hidden /> {listWords.heading}
               </h2>
               {!tests ? (
                 <p className="text-sm text-muted">Loading…</p>
               ) : tests.length === 0 ? (
-                <p className="text-sm text-muted">{simple ? 'No skill checks yet.' : 'No tests taken yet.'}</p>
+                <p className="text-sm text-muted">{listWords.none}</p>
               ) : (
                 <ul className="divide-y divide-line">
-                  {tests.map((t) => {
-                    const passed = t.results.filter((r) => r.passed).length
-                    return (
-                      <li key={t.id ?? t.at} className="flex flex-wrap items-center gap-2 py-2 text-sm">
-                        <Badge tone="accent">{t.type}</Badge>
-                        <span className="text-xs text-muted">{new Date(t.at).toLocaleDateString()}</span>
-                        <span className="min-w-0 flex-1 truncate">{t.report.headline}</span>
-                        <Badge tone={passed === t.results.length ? 'ok' : 'default'}>
-                          {passed}/{t.results.length} passed
-                        </Badge>
-                      </li>
-                    )
-                  })}
+                  {tests.map((t) => (
+                    // The badge and the count in the words of the check's own instrument: a sung check is a "check", done well.
+                    <li key={t.id ?? t.at} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                      <Badge tone="accent">{checkBadge(t)}</Badge>
+                      <span className="text-xs text-muted">{new Date(t.at).toLocaleDateString()}</span>
+                      <span className="min-w-0 flex-1 truncate">{t.report.headline}</span>
+                      <Badge tone={checkAllWell(t) ? 'ok' : 'default'}>{checkTally(t)}</Badge>
+                    </li>
+                  ))}
                 </ul>
               )}
             </Card>

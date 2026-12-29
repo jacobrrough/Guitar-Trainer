@@ -228,6 +228,8 @@ export interface CheckWords {
   beforeRule: string
   /** The button that starts a task. */
   start: string
+  /** The word at the top of a task's result: it went well, or not yet. */
+  verdict(passed: boolean): string
   /** Asked before leaving a check that has begun. */
   leave: string
   preparing: string
@@ -279,6 +281,7 @@ const GUITAR_CHECK: CheckWords = {
   songMeasure: 'Song playing',
   beforeRule: 'A count-in plays first.',
   start: 'Play task',
+  verdict: (passed) => (passed ? 'Passed' : 'Not yet'),
   leave: 'Leave the test? Your progress will not be saved.',
   preparing: 'Preparing your test…',
   nothing: { title: 'Nothing to test yet', subtitle: 'Practise a few skills first, then come back.' },
@@ -314,6 +317,8 @@ const VOICE_CHECK: CheckWords = {
   songMeasure: 'Singing a song',
   beforeRule: 'A count-in comes first. Then listen, and sing when it is your turn.',
   start: 'Sing this task',
+  // As the report says it afterwards ("Hold a note steady: done well"): "Passed" is the guitar's word.
+  verdict: (passed) => (passed ? 'Done well' : 'Not yet'),
   leave: 'Leave the check? Nothing from it will be saved.',
   preparing: 'Getting your check ready…',
   nothing: { title: 'Nothing to check yet', subtitle: 'Sing a few exercises first, then come back.' },

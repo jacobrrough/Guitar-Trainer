@@ -6,7 +6,6 @@ import {
   MIN_COVERAGE,
   REP_UP_ACCURACY,
   SONG_FULL_SPEED,
-  SONG_LEVEL_UP_ACCURACY,
   SONG_SLOW_DOWN_ACCURACY,
   SONG_SPEED_STEPS,
   TEST_PASS,
@@ -16,6 +15,7 @@ import {
 } from './constants'
 import { stepWithin } from './learner'
 import { detectPlateau, nextIntervention } from './plateau'
+import { songLevelDone } from './review'
 import type { Attempt, InstrumentId, LearnerModel, PassCriteria, Recommendation, SkillDef, SongSummary } from './types'
 
 const DAY_MS = 86_400_000
@@ -141,7 +141,11 @@ function songRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recomm
     const shown = level + 1
     const title = titleOf(songId)
     const levelCount = ctx.library.find((s) => s.id === songId)?.levelNoteCounts.length || DEFAULT_LEVEL_COUNT
-    if (a.accuracy >= SONG_LEVEL_UP_ACCURACY && a.speed >= SONG_FULL_SPEED) {
+    // One answer for both cards below, and the planner's own (`songLevelDone`): a run that is exactly nine
+    // tenths can add up a digit under, and read on its own it got the loop of its weak bars in place of
+    // the next level.
+    const levelDone = songLevelDone(a.accuracy)
+    if (levelDone && a.speed >= SONG_FULL_SPEED) {
       if (level >= levelCount - 1) {
         // Nothing above the full version to unlock.
         out.push({
@@ -163,7 +167,7 @@ function songRules(ctx: RecommendContext, desc: Attempt[], rules: Rules): Recomm
           : `${title}: ${pct(a.accuracy)} % at full speed on level ${shown}. Level ${shown} goes into your review schedule.`,
         action: { type: 'song', songId, level: level + 1, speed: 1 },
       })
-    } else if (a.accuracy >= SONG_SLOW_DOWN_ACCURACY && a.accuracy < SONG_LEVEL_UP_ACCURACY) {
+    } else if (a.accuracy >= SONG_SLOW_DOWN_ACCURACY && !levelDone) {
       // This card is a loop of the weak bars at a slower speed. A song with one speed has no such card.
       if (!rules.slowerSongs) continue
       const bars = a.perBar ?? []

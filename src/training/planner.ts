@@ -50,7 +50,6 @@ import {
   SESSION_TEMPLATES,
   SONG_FULL_SPEED,
   SONG_LEVEL_DOWN_MISSES,
-  SONG_LEVEL_UP_ACCURACY,
   SONG_SLOW_DOWN_ACCURACY,
   SONG_SPEED_STEPS,
   SONG_TARGET_ACCURACY,
@@ -59,7 +58,7 @@ import {
   WARMUP_COMFORT_RATING,
 } from './constants'
 import { stepWithin } from './learner'
-import { songLowStreak } from './review'
+import { songLevelDone, songLowStreak } from './review'
 import { prerequisitesSolid } from './skills'
 import { skillOpener } from './unlock'
 
@@ -633,7 +632,9 @@ export function pickSongBlock(
     const last = lastSongPlay(current)
     const here = current.level
     const fullSpeed = last.speed >= SONG_FULL_SPEED
-    if (last.accuracy >= SONG_LEVEL_UP_ACCURACY && fullSpeed && here < maxLevel) {
+    // Nine tenths, with room for the last digit of the sum: 13 clean notes, 4 only just and 1 miss of 18
+    // are nine tenths and add up to 0.8999999999999999 (see `songLevelDone`).
+    if (songLevelDone(last.accuracy) && fullSpeed && here < maxLevel) {
       level = here + 1
       why = copy.movedUp(here + 1)
       const above = byLevel.get(level)

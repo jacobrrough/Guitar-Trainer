@@ -129,10 +129,12 @@ export interface TaskResultCardProps {
 /**
  * The result of one task. The guitar card shows the three numbers the pass rule uses. A sung task has
  * no number to show for when its notes began, and a percentage is no use to a beginner either: its card
- * counts the notes that were on the note, gives one tip, and says what a pass would have taken.
+ * counts the notes that were on the note, gives one tip, and says what a pass would have taken. A sung
+ * task that went well is "Done well", as its line in the report will read, where the guitar's is "Passed".
  */
 export function TaskResultCard({ task, passed, result, last, onNext, instrument = 'guitar', tip = null }: TaskResultCardProps) {
   const sung = instrument === 'voice'
+  const words = checkWords(instrument)
   // The number shown is the one the pass rule uses (a note a little off counts for less), and a miss says which part was missed.
   const accuracy = result ? shownAccuracyPct(ruleAccuracy(result), task.passCriteria.minAccuracy) : null
   const failed: FailedCriterion[] = result && !passed ? failedCriteria(task.passCriteria, result) : []
@@ -146,7 +148,7 @@ export function TaskResultCard({ task, passed, result, last, onNext, instrument 
       <Card>
         <div className="mb-4 flex flex-wrap items-center gap-2">
           {passed ? <CheckCircle2 className="h-6 w-6 text-green-300" /> : <XCircle className="h-6 w-6 text-red-300" />}
-          <span className="text-lg font-semibold">{passed ? 'Passed' : 'Not yet'}</span>
+          <span className="text-lg font-semibold">{words.verdict(passed)}</span>
           <Badge tone={passed ? 'ok' : 'warn'}>{passed ? 'on target' : failed.length > 0 ? verdictBadge(failed, instrument) : 'below target'}</Badge>
         </div>
         {sung ? (

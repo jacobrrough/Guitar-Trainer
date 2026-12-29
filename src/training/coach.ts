@@ -13,7 +13,7 @@ import type { AppSettings } from '../app/settings'
 import { generateLevels } from '../chart/difficulty'
 import { db, type SongRecord } from '../db/db'
 import { MIN_RANGE_SPAN } from '../music/keys'
-import { VOICE_CHECK_OPTIONS, applyPlacement, applyTestResults, isTestDue } from './assessment'
+import { applyPlacement, applyTestResults, isTestDue } from './assessment'
 import { exerciseParams, generateExercise } from './exercises'
 import { renderExerciseBacking } from './exercises/backing'
 import { DEFAULT_TUNING } from './exercises/builder'
@@ -34,6 +34,7 @@ import { applySongAttempt, newSongItem, nextReview, songItemKey, startReview } f
 import { openContextOf, taughtSkillIds } from './unlock'
 import {
   VOICE_CHECK_HEARD_ITSELF,
+  VOICE_CHECK_OPTIONS,
   VOICE_FIRST_SKILL_ID,
   VOICE_ONLY_WEEKLY_CHECK,
   VOICE_SHORTEST_DAY,
@@ -866,16 +867,6 @@ export function attemptForTask(
 }
 
 /**
- * The milestone of a check in which every task went well, as a singer reads it. The report beside it
- * says "Check: 2 of 2 done well", so "Checkpoint test passed" would be the guitar talking. Only the two
- * lines that are read change: what it is stored under and what it counts stay as `testMilestone` made them.
- */
-function sungCheckMilestone(milestone: Milestone): Milestone {
-  const tasks = milestone.value ?? 0
-  return { ...milestone, title: 'Your weekly check went well', detail: `You did ${tasks === 1 ? 'its one task' : `all ${tasks} tasks`} well.` }
-}
-
-/**
  * Applies a finished test to the learner model, stores the record and the attempts.
  * Tasks that did not count (see `runCounts`) go into the attempt history and nowhere else: they are
  * judged as not attempted. A test made of nothing else is not saved at all.
@@ -913,12 +904,12 @@ export async function finishTest(type: TestType, tasks: TestTask[], allResults: 
   const changed = skills.filter((s) => applied.model.skills[s.id] && applied.model.skills[s.id].rating !== model.skills[s.id]?.rating)
   const taught = (await finishedLessons(instrument)).lessonSkillIds
   // "Passed every task" is only true when every task was judged.
-  const passedAll = dropped === 0 ? compact([testMilestone({ ...record, id }, now)]) : []
+  const passedAll = dropped === 0 ? compact([testMilestone({ ...record, id }, now, instrument)]) : []
   await recordMilestones(
     milestonesFor(instrument, [
       ...changed.flatMap((s) => skillMilestones(s, model.skills[s.id] ?? null, applied.model.skills[s.id], now, instrument)),
       ...unlocksBetween(model, applied.model, taught, now, instrument),
-      ...(voice ? passedAll.map(sungCheckMilestone) : passedAll),
+      ...passedAll,
     ]),
   )
   return { ...record, id }

@@ -3,15 +3,31 @@
  * hand the PCM to a Web Worker) and renders charts and single notes with it, off the main thread
  * when a worker is available. If the pack cannot be loaded or decoded, everything still works with
  * the string model; `guitarVoice()` says which one is playing.
+ *
+ * The same worker makes the tracks of a song to sing (`renderSungAudio`): the recorded guitar that
+ * strums under them lives there, and this file is the one place that knows whether there is a worker.
  */
 import type { Chart } from '../chart/types'
+import { renderSungTracks, type SungJob, type SungTracks } from '../songs/vocal/tracks'
 import { GUITAR_PACK, buildBank, type SampleBank } from './instrument/bank'
 import { renderChartBacking, renderGuitarNote, type BackingOptions } from './synth'
 
 type RenderOptions = Omit<BackingOptions, 'bank'>
 
+/**
+ * What the worker answers a job with: the samples of a chart or a note, the two files of a song to
+ * sing (as their bytes, with the type the files are of), or what went wrong.
+ */
+interface Reply {
+  id: number
+  samples?: Float32Array
+  sung?: { audio: ArrayBuffer; guide: ArrayBuffer; type: string }
+  error?: string
+}
+
 interface Pending {
-  resolve: (samples: Float32Array) => void
+  /** Takes the worker's answer to this job. */
+  answer: (reply: Reply) => void
   reject: (err: Error) => void
 }
 
@@ -25,6 +41,8 @@ let workerBroken = false
 let workerHasBank = false
 let nextId = 1
 const pending = new Map<number, Pending>()
+/** Settles when the song to sing that was asked for last is made, or could not be: the next one starts then (see `renderSungAudio`). */
+let sungTurn: Promise<void> = Promise.resolve()
 const voiceListeners = new Set<() => void>()
 
 /** A worker that has not answered a job after this long is given up on (a phone renders a song in a second or two). */
@@ -72,29 +90,34 @@ function getWorker(): Worker | null {
     workerBroken = true
     return null
   }
-  worker.onmessage = (e: MessageEvent<{ id: number; samples?: Float32Array; error?: string }>) => {
+  worker.onmessage = (e: MessageEvent<Reply>) => {
     const p = pending.get(e.data.id)
     if (!p) return
     pending.delete(e.data.id)
-    if (e.data.samples) p.resolve(e.data.samples)
-    else p.reject(new Error(e.data.error ?? 'render failed'))
+    p.answer(e.data)
   }
   worker.onerror = failWorker
   return worker
 }
 
-function ask(message: Record<string, unknown>): Promise<Float32Array> | null {
+/**
+ * Sends a job to the worker. `read` takes from the answer what this kind of job is answered with;
+ * an answer without it is the job failing, with the worker's own words for why when it gave any.
+ */
+function askFor<T>(message: Record<string, unknown>, read: (reply: Reply) => T | undefined): Promise<T> | null {
   const w = getWorker()
   if (!w) return null
   const id = nextId++
-  return new Promise<Float32Array>((resolve, reject) => {
+  return new Promise<T>((resolve, reject) => {
     // A reply that never comes must not leave a screen waiting for ever: give the worker up, which
     // rejects every job in flight, and the callers render on this thread instead.
     const timer = setTimeout(() => pending.has(id) && failWorker(), JOB_TIMEOUT_MS)
     pending.set(id, {
-      resolve: (samples) => {
+      answer: (reply) => {
         clearTimeout(timer)
-        resolve(samples)
+        const value = read(reply)
+        if (value) resolve(value)
+        else reject(new Error(reply.error ?? 'render failed'))
       },
       reject: (err) => {
         clearTimeout(timer)
@@ -103,6 +126,11 @@ function ask(message: Record<string, unknown>): Promise<Float32Array> | null {
     })
     w.postMessage({ ...message, id })
   })
+}
+
+/** A job that is answered with samples: a chart or a single note. */
+function ask(message: Record<string, unknown>): Promise<Float32Array> | null {
+  return askFor(message, (reply) => reply.samples)
 }
 
 async function decodePack(): Promise<SampleBank> {
@@ -221,6 +249,48 @@ export async function renderChartVoiced(chart: Chart, options: RenderOptions = {
     }
   }
   return { samples: renderChartBacking(chart, { ...options, bank: localBank }), voice: localBank ? localBank.version : null }
+}
+
+/**
+ * Both tracks of a song to sing (see `songs/vocal/tracks.ts`), as two WAV files: the click, the cues,
+ * the guide voice, the chords under it and both encodings, in one job. In the worker when there is one,
+ * so the page keeps answering while a song is made ready; on this thread, with the very same function,
+ * when there is no worker or it fails. Same files either way.
+ *
+ * The chords are played by the recorded guitar where it is loaded, as for `renderChartVoiced`, and
+ * the wait for the recordings is the same.
+ *
+ * Songs are made one at a time, in the order they are asked for. A singer who taps from level to level
+ * asks for a song with every tap, and a whole song takes a slow phone seconds: sent to the worker all
+ * at once, the last would spend its `JOB_TIMEOUT_MS` waiting for the others, be taken for a worker that
+ * has stopped answering, and cost the session its worker, with every song still waiting made on the
+ * page. Sent in turn, each has that time to itself. A song that fails does not hold up the next.
+ */
+export async function renderSungAudio(job: SungJob): Promise<SungTracks> {
+  // Before its turn, not in it: songs asked for during a stalled download all wait for it together.
+  await recordingsOrTimeout()
+  const made = sungTurn.then(() => makeSung(job))
+  sungTurn = made.then(
+    () => undefined,
+    () => undefined,
+  )
+  return made
+}
+
+/** One song, when its turn has come: where the recordings are by then decides which thread makes it. */
+async function makeSung(job: SungJob): Promise<SungTracks> {
+  if (!localBank && (workerHasBank || voice === null)) {
+    const asked = askFor({ type: 'sung', job }, (reply) => reply.sung)
+    if (asked) {
+      try {
+        const { audio, guide, type } = await asked
+        return { audio: new Blob([audio], { type }), guide: new Blob([guide], { type }) }
+      } catch {
+        await recoverOnThisThread()
+      }
+    }
+  }
+  return renderSungTracks(job, localBank)
 }
 
 /** `renderChartVoiced` for callers that only need the sound. */

@@ -55,21 +55,18 @@ const BAND_BAR: Record<MasteryBand, string> = {
  * What opens under a skill: what it is, how to go about it, and how its rating has moved.
  *
  * The chart is a line of ratings with its grid labelled 50, 75 and 90, so it goes with the scores.
- * Where they are left out (`scores` off: a singer in plain mode) that chart is left out too.
- * `plainChart` then draws the same line with no number on it, so a singer still sees a skill grow;
- * the map asks for it. A caller that only says `scores: false` gets the words alone.
+ * Where they are left out (`scores` off: a singer in plain mode) the same line is drawn with no number
+ * on it, so a singer still sees a skill grow. There is no third way: nothing has to be asked for to
+ * get the plain line, so no caller can leave the scores out and lose the chart with them.
  */
 export function SkillDetails({
   skill,
   series,
   scores = true,
-  plainChart = false,
 }: {
   skill: Pick<SkillDef, 'description' | 'tips'>
   series: { at: number; rating: number }[]
   scores?: boolean
-  /** With the scores left out: draw the line all the same, without its numbers. Nothing changes where the scores are shown. */
-  plainChart?: boolean
 }) {
   return (
     <div className="mt-3 space-y-3 pl-6 text-sm">
@@ -81,7 +78,7 @@ export function SkillDetails({
           ))}
         </ul>
       )}
-      {scores ? <RatingChart series={series} /> : plainChart && <RatingChart series={series} plain />}
+      <RatingChart series={series} plain={!scores} />
     </div>
   )
 }
@@ -181,7 +178,7 @@ export function SkillMap({ model, now, pinnedSkillId, onPin, seriesFor, taughtSk
                     </button>
                   </div>
                   {/* Where the map prints no score, the line under a skill has no number on it either. */}
-                  {expanded && <SkillDetails skill={skill} series={seriesFor(skill.id)} scores={scores} plainChart={!scores} />}
+                  {expanded && <SkillDetails skill={skill} series={seriesFor(skill.id)} scores={scores} />}
                 </li>
               )
             })}

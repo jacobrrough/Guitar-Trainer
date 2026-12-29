@@ -1468,6 +1468,8 @@ describe('the weekly check of a singer', () => {
     await db.songItems.put({ key: `${buns.id}:1`, songId: buns.id, level: 1, bestAccuracy: 0.9, lastAt: at - DAY, ease: 2.3, intervalDays: 0, weakBars: [], instrument: 'voice' })
     const tasks = await checkTasks()
     expect(tasks.map((t) => t.title)).toEqual(['Hold a note steady', `Hot Cross Buns (${VOICE_LEVELS[2].name})`])
+    // The sentence under the title names the level the same way: it read "at Level 3" beside "Whole tune".
+    expect(tasks.map((t) => t.instructions)).toEqual(['Sing Hold a note steady: 6 beats.', 'Sing Hot Cross Buns: Whole tune.'])
     const results = tasks.map((t, i) => ({ taskId: t.id, attempt: attemptForTask(t, i === 0 ? clean() : rough(), neverSynced, at, 'voice'), passed: i === 0 }))
 
     const record = await finishTest('checkpoint', tasks, results, at, 'voice')
@@ -1479,7 +1481,7 @@ describe('the weekly check of a singer', () => {
     for (const text of [record.report.headline, ...record.report.lines, ...tasks.map((t) => `${t.title} ${t.instructions}`)]) {
       expect(text).not.toMatch(NOT_FOR_A_SINGER)
       expect(text).not.toMatch(UNKIND)
-      expect(text).not.toMatch(/\b(checkpoint|focus|retention|stretch|passed)\b/i)
+      expect(text).not.toMatch(/\b(checkpoint|focus|retention|stretch|passed|level \d)\b/i)
     }
 
     // The same check on the guitar, with nobody saying whose it is: the words it always had.
@@ -1568,8 +1570,8 @@ describe('the weekly check of a singer', () => {
     const song = await vocalSongRecord('sing-hot-cross-buns')
     const task: TestTask = {
       id: 'checkpoint-03',
-      title: 'Stretch: Hot Cross Buns (Level 3)',
-      instructions: 'Sing Hot Cross Buns at Level 3.',
+      title: 'Hot Cross Buns (Whole tune)',
+      instructions: 'Sing Hot Cross Buns: Whole tune.',
       skillIds: [],
       generatorId: 'song',
       params: { tempo: song.bpm, bars: 0, songId: song.id, level: 2 },
@@ -1602,8 +1604,8 @@ describe('the weekly check of a singer', () => {
     const song = await vocalSongRecord('sing-hot-cross-buns')
     const task: TestTask = {
       id: 'checkpoint-03',
-      title: 'Stretch: Hot Cross Buns (Level 3)',
-      instructions: 'Sing Hot Cross Buns at Level 3.',
+      title: 'Hot Cross Buns (Whole tune)',
+      instructions: 'Sing Hot Cross Buns: Whole tune.',
       skillIds: [],
       generatorId: 'song',
       params: { tempo: song.bpm, bars: 0, songId: song.id, level: 2 },

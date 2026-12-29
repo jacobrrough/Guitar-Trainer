@@ -13,7 +13,8 @@ import type { ScoreRecord, SongRecord } from '../../db/db'
 import { DEFAULT_RANGES, type RangeEdges } from '../../music/keys'
 import { midiToName } from '../../music/pitch'
 import { levelIndex, songKey, songSpan, VOICE_LEVELS, type VocalSong } from '../../songs/vocal'
-import { GOOD_HIT_WEIGHT, SONG_LEVEL_UP_ACCURACY } from '../../training/constants'
+import { GOOD_HIT_WEIGHT } from '../../training/constants'
+import { songLevelDone } from '../../training/review'
 import type { Profile, VoiceProfile } from '../../training/types'
 import type { ScoreSummary } from '../play/scoring'
 
@@ -203,8 +204,6 @@ export function keyCard(song: VocalSong, voice: Pick<VoiceProfile, 'range' | 'ke
   }
 }
 
-/** Nine notes in ten: from here a level is done well, and the next one is offered. It is the mark at which the Coach moves a song up. */
-export const READY_FOR_NEXT = SONG_LEVEL_UP_ACCURACY
 /** From here a level is well under way. */
 const UNDER_WAY = 0.7
 
@@ -221,6 +220,17 @@ const UNDER_WAY = 0.7
 function countedShare(run: Pick<ScoreRecord, 'perfects' | 'goods' | 'misses'>): number {
   const notes = run.perfects + run.goods + run.misses
   return notes > 0 ? (run.perfects + GOOD_HIT_WEIGHT * run.goods) / notes : 0
+}
+
+/**
+ * Whether a run is done well, so that its level is marked and the next one is offered: nine notes in
+ * ten of it count. It is the mark at which the Coach moves a song up, and it is asked as the Coach
+ * asks it (`songLevelDone`). Thirteen notes in the middle, four inside the band and one that did not
+ * count, of eighteen, are nine tenths and add up to 0.8999999999999999: compared on its own that run
+ * was "not yet" on this page while the plan moved the song up.
+ */
+function doneWell(run: Pick<ScoreRecord, 'perfects' | 'goods' | 'misses'>): boolean {
+  return songLevelDone(countedShare(run))
 }
 
 export interface LevelRow {
@@ -249,8 +259,7 @@ function bestLine(best: ScoreRecord | undefined): string {
 export function levelRows(bestScores: SongRecord['bestScores']): LevelRow[] {
   return VOICE_LEVELS.map((level, index) => {
     const best = bestScores[String(levelNumber(index))]
-    const share = best ? countedShare(best) : 0
-    const tone = share >= READY_FOR_NEXT ? 'ok' : share >= UNDER_WAY ? 'accent' : 'default'
+    const tone = !best ? 'default' : doneWell(best) ? 'ok' : countedShare(best) >= UNDER_WAY ? 'accent' : 'default'
     return { index, number: levelNumber(index), name: level.name, about: level.about, best: bestLine(best), tone }
   })
 }
@@ -286,7 +295,7 @@ export function startLevel(lastLevel: number | null, asked?: number, singer?: Si
 
 /** The level to offer after a run: the next one up when the Coach would move the song up after it (`countedShare`), or none. */
 export function nextLevelAfter(level: number, run: Pick<ScoreSummary, 'perfects' | 'goods' | 'misses'>): number | null {
-  return countedShare(run) >= READY_FOR_NEXT && level < VOICE_LEVELS.length - 1 ? level + 1 : null
+  return doneWell(run) && level < VOICE_LEVELS.length - 1 ? level + 1 : null
 }
 
 /**
@@ -296,7 +305,7 @@ export function nextLevelAfter(level: number, run: Pick<ScoreSummary, 'perfects'
  */
 export function closerLine(run: Pick<ScoreSummary, 'perfects' | 'goods' | 'misses'>): string | null {
   const everyNote = run.misses === 0 && run.perfects + run.goods > 0
-  return everyNote && countedShare(run) < READY_FOR_NEXT ? SING_COPY.closer : null
+  return everyNote && !doneWell(run) ? SING_COPY.closer : null
 }
 
 /** A counted run as the song row keeps it: under the level's number, and always at speed 1 (a song to sing is never slowed down). */

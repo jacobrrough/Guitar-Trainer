@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { VOICE_TEST_PASS } from './constants'
+import { attemptPerformance } from './performance'
 import { recommendations } from './recommend'
 import type { RecommendContext } from './recommend'
 import type { Attempt, LearnerModel, Recommendation, SkillDef, SkillState, SongSummary } from './types'
@@ -104,6 +105,72 @@ describe('song rules', () => {
   it('ignores songs older than 7 days', () => {
     const old = at({ at: NOW - 8 * DAY, kind: 'song', songId: 7, level: 3, accuracy: 0.95 })
     expect(find(recommendations(ctx([old])), 'song-level-up')).toBeUndefined()
+  })
+})
+
+describe('the song cards and the last digit of a sum', () => {
+  // The Coach stores (perfects + 0.8 x goods) / notes with a run. Four fifths cannot be written exactly
+  // in floating point, so a run that is exactly nine tenths can come out as 0.8999999999999999.
+  // Bars 5 to 8 went badly in every one of these runs, so the loop card has something to loop.
+  const perBar = [0.9, 0.9, 0.9, 0.9, 0.55, 0.6, 0.57, 0.6]
+  const run = (perfects: number, goods: number, total: number, over: Partial<Attempt> = {}): Attempt => {
+    const result = at({ kind: 'song', songId: 7, level: 2, perfects, goods, misses: total - perfects - goods, total, perBar, ...over })
+    return { ...result, accuracy: attemptPerformance(result).acc }
+  }
+  const cards = (attempt: Attempt, options?: Parameters<typeof recommendations>[1]) => recommendations(ctx([attempt]), options).map((r) => r.id).filter((id) => id.startsWith('song-'))
+
+  it('a run that is exactly nine tenths unlocks the next level, though its sum comes out a digit under', () => {
+    // 13 clean notes, 4 only just and 1 not, of 18: 16.2 of 18. And 9 clean with 9 only just.
+    expect(run(13, 4, 18).accuracy).toBeLessThan(0.9)
+    expect(run(9, 9, 18).accuracy).toBeLessThan(0.9)
+    const up = find(recommendations(ctx([run(13, 4, 18)])), 'song-level-up')
+    expect(up?.title).toBe('Level 4 unlocked.')
+    expect(up?.reason).toBe('Song: 90 % at full speed on level 3. Level 3 goes into your review schedule.')
+    expect(up?.action).toEqual({ type: 'song', songId: 7, level: 3, speed: 1 })
+    expect(cards(run(9, 9, 18))).toEqual(['song-level-up'])
+    // On the hardest level it is the card that says so.
+    expect(cards(run(13, 4, 18, { level: 5 }))).toEqual(['song-top-level'])
+    // A singer gets the same card for the same run.
+    expect(cards(run(13, 4, 18), { instrument: 'voice' })).toEqual(['song-level-up'])
+  })
+
+  it('and gets no loop of its weak bars: the two cards ask the same question and never both answer', () => {
+    // Read a digit under, the run was "between seven and nine tenths" and got the loop card in place of the level.
+    expect(cards(run(13, 4, 18))).not.toContain('song-loop-weak-bars')
+    // One of the notes that only just counted is missed instead: really under nine tenths, so the loop it is.
+    expect(cards(run(13, 3, 18))).toEqual(['song-loop-weak-bars'])
+    // At reduced speed a run at nine tenths gets neither card, as before.
+    expect(cards(run(13, 4, 18, { speed: 0.85 }))).toEqual([])
+    expect(cards(run(18, 0, 18, { speed: 0.85 }))).toEqual([])
+  })
+
+  it('a run with no number for its accuracy gets no song card at all, as it never did', () => {
+    // Each card asks "at least" or "under" a mark, and nothing that is no number is either.
+    for (const accuracy of [Number.NaN, undefined as unknown as number]) expect(cards({ ...run(18, 0, 18), accuracy })).toEqual([])
+  })
+
+  it('for every mix of perfect, good and missed notes up to 200 the level card comes exactly when 10 x perfects + 8 x goods reach 9 x notes, and the loop card from seven tenths up to there', () => {
+    // The cards depend on the stored accuracy alone, so each value is asked once.
+    const asked = new Map<number, string>()
+    const off: string[] = []
+    for (let total = 1; total <= 200; total++) {
+      for (let goods = 0; goods <= total; goods++) {
+        for (let perfects = 0; perfects + goods <= total; perfects++) {
+          const accuracy = (perfects + 0.8 * goods) / total
+          let got = asked.get(accuracy)
+          if (got === undefined) {
+            const attempt = run(perfects, goods, total)
+            expect(attempt.accuracy).toBe(accuracy)
+            got = cards(attempt).join(' ')
+            asked.set(accuracy, got)
+          }
+          const whole = 10 * perfects + 8 * goods
+          const expected = whole >= 9 * total ? 'song-level-up' : whole >= 7 * total ? 'song-loop-weak-bars' : 'song-slow-down'
+          if (got !== expected && off.length < 5) off.push(`${perfects}+${goods}/${total}: ${got}`)
+        }
+      }
+    }
+    expect(off).toEqual([])
   })
 })
 

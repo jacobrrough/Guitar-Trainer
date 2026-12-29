@@ -1143,6 +1143,62 @@ describe('song level and speed (one step at a time, both ways)', () => {
   })
 })
 
+describe('moving a song up a level and the last digit of a sum', () => {
+  // The Coach stores (perfects + 0.8 x goods) / notes with a run. Four fifths cannot be written exactly
+  // in floating point, so a run that is exactly nine tenths can come out as 0.8999999999999999.
+  const run = (perfects: number, goods: number, total: number, speed = 1): Attempt => {
+    const result = { perfects, goods, misses: total - perfects - goods, total, timingMedianMs: 8, timingStdevMs: 30, coverage: 0.9, durationSec: 30, playedTempo: 100 * speed, targetTempo: 100, speed }
+    const perf = attemptPerformance(result)
+    return { ...result, at: 1000, kind: 'song', songId: 1, level: 2, difficulty: 30, performance: perf.p, accuracy: perf.acc, reliable: perf.reliable }
+  }
+  /** The level planned after one run on level index 2, stored as the Coach stores it. */
+  const levelAfter = (attempt: Attempt, options?: Parameters<typeof pickSongBlock>[4]) =>
+    pickSongBlock(LIBRARY, { [songItemKey(1, 2)]: applySongAttempt(newSongItem(1, 2), attempt, attempt.at) }, 7, 0, options)?.level
+
+  it('a run that is exactly nine tenths moves the song up, though its sum comes out a digit under', () => {
+    // 13 clean notes, 4 only just and 1 not, of 18: 16.2 of 18. And 9 clean with 9 only just.
+    expect(run(13, 4, 18).accuracy).toBeLessThan(0.9)
+    expect(run(9, 9, 18).accuracy).toBeLessThan(0.9)
+    expect(levelAfter(run(13, 4, 18))).toBe(3)
+    expect(levelAfter(run(9, 9, 18))).toBe(3)
+    // A song with one speed (a song to sing) moves up by the same rule.
+    expect(levelAfter(run(13, 4, 18), { speeds: [1], copy: VOICE_PLANNER_COPY.song, loopWeakBars: false })).toBe(3)
+    // One of the notes that only just counted is missed instead: really under the mark, and the level stays.
+    expect(levelAfter(run(13, 3, 18))).toBe(2)
+    expect(levelAfter(run(9, 8, 18))).toBe(2)
+    // Full speed is still asked for.
+    expect(levelAfter(run(13, 4, 18, 0.85))).toBe(2)
+  })
+
+  it('a result with no number in it moves no song up, as it never did', () => {
+    // The rule was always "at least nine tenths", and nothing that is no number is at least anything.
+    for (const accuracy of [Number.NaN, undefined as unknown as number]) expect(levelAfter({ ...run(18, 0, 18), accuracy })).toBe(2)
+  })
+
+  it('moves up for every mix of perfect, good and missed notes up to 200 exactly when 10 x perfects + 8 x goods reach 9 x notes', () => {
+    // What the plan does depends on the stored accuracy alone, so each value is planned once.
+    const movesUp = new Map<number, boolean>()
+    const off: string[] = []
+    for (let total = 1; total <= 200; total++) {
+      for (let goods = 0; goods <= total; goods++) {
+        for (let perfects = 0; perfects + goods <= total; perfects++) {
+          const accuracy = (perfects + 0.8 * goods) / total
+          let up = movesUp.get(accuracy)
+          if (up === undefined) {
+            const attempt = run(perfects, goods, total)
+            expect(attempt.accuracy).toBe(accuracy)
+            up = levelAfter(attempt) === 3
+            movesUp.set(accuracy, up)
+          }
+          const inWholeNumbers = 10 * perfects + 8 * goods >= 9 * total
+          if (up !== inWholeNumbers && off.length < 5) off.push(`${perfects}+${goods}/${total}`)
+        }
+      }
+    }
+    expect(off).toEqual([])
+  })
+})
+
 describe('how long a plan lasts (the minutes the learner chose mean something)', () => {
   it('measures a round with its count-in and makes the exercise longer before it asks for more rounds', () => {
     // Four bars and the four-beat count-in at 60 bpm, plus the second of silence at the end.

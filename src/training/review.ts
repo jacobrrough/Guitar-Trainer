@@ -6,12 +6,59 @@ import {
   REVIEW_PASS_P,
   REVIEW_START_EASE,
   SONG_FULL_SPEED,
+  SONG_LEVEL_UP_ACCURACY,
   SONG_SLOW_DOWN_ACCURACY,
   WEAK_BAR_ACCURACY,
 } from './constants'
 import type { Attempt, LearnerModel, SongItemState } from './types'
 
 const DAY_MS = 86400000
+
+/**
+ * Room for the last digit of a sum. A note that is hit and not perfect counts four fifths, and four
+ * fifths cannot be written exactly in floating point: 43 such notes of 43 add up to
+ * 0.7999999999999999, one digit under a pass mark of 0.8, and so do 4 clean notes, 1 such note and
+ * 1 miss of 6. At nine tenths, where a song level is done, 13 clean notes, 4 such notes and 1 miss of
+ * 18 come to 0.8999999999999999. A run that is really under a mark given in whole percent is under it
+ * by at least one part in five hundred times its number of notes, so this decides nothing but that
+ * last digit.
+ */
+const MARK_TOLERANCE = 1e-9
+
+/**
+ * Whether an accuracy reaches a mark, counted as the rule is written and not to the last digit of the
+ * sum. Everything that holds a run to a mark with the trap in it asks here, so no two places can
+ * disagree about the same run: the pass mark of a check (`meetsCriteria` in assessment.ts, and the card
+ * that explains it in taskResult.ts), and nine tenths on a song level (`songLevelDone` below).
+ * At the guitar's pass mark of 0.85 no mix of perfect, good and missed notes comes out a digit under
+ * (every mix of up to 3000 notes was counted through), so no guitar check changes its verdict.
+ *
+ * Asked as "not under the mark", as the pass rule of a check always was: a result with no numbers in
+ * it (nothing in the app writes one) is then read exactly as before, and not turned round by the way
+ * this is put. The song rules were written the other way round, see `songLevelDone`.
+ *
+ * It is kept in this file, and handed on by assessment.ts, because this file imports nothing but
+ * constants. The planner cannot import the checks: they build exercises, and an exercise builder
+ * imports the planner.
+ */
+export function reachesMark(accuracy: number, mark: number): boolean {
+  return !(accuracy + MARK_TOLERANCE < mark)
+}
+
+/**
+ * Whether a run finishes a song level: nine tenths, through `reachesMark`. It is the one question
+ * behind the plan that moves a song up, the first review date below, the level card and the loop card
+ * beside it, the song milestone, and the song page for singing, so none of them holds a run to the
+ * mark by itself and no two of them can disagree about a run.
+ *
+ * These rules were always written "at least nine tenths", where a check asks "not under its mark".
+ * The two differ for an accuracy that is no number, and each keeps its own answer: such a result
+ * finishes no level here, as it never moved a song up, started a review or got a level card. (Nothing
+ * in the app writes one: the accuracy stored with a run is 0 when the run has no notes.)
+ */
+export function songLevelDone(accuracy: number): boolean {
+  return accuracy >= 0 && reachesMark(accuracy, SONG_LEVEL_UP_ACCURACY)
+}
 
 export interface ReviewSchedule {
   ease: number
@@ -88,7 +135,8 @@ export function applySongAttempt(item: SongItemState, attempt: Attempt, now = at
   if (item.nextReviewAt !== undefined) {
     return { ...next, ...nextReview(item, attempt.performance, now) }
   }
-  if (attempt.accuracy >= 0.9 && attempt.speed >= 1) return { ...next, ...startReview(now) }
+  // The mark at which the plan moves the song up: a level that is done goes into the review schedule.
+  if (songLevelDone(attempt.accuracy) && attempt.speed >= 1) return { ...next, ...startReview(now) }
   return next
 }
 

@@ -1,6 +1,7 @@
+import { instrumentOf } from '../../training/instruments'
 import { effectiveRating, masteryBand, stepWithin } from '../../training/learner'
 import { CATEGORY_LABELS } from '../../training/skills'
-import type { Attempt, LearnerModel, SkillCategory, SkillDef, SkillState } from '../../training/types'
+import type { Attempt, InstrumentId, LearnerModel, SkillCategory, SkillDef, SkillState, TestRecord } from '../../training/types'
 
 const CATEGORY_ORDER: SkillCategory[] = ['fretting', 'picking', 'chords', 'lead', 'timing', 'ear']
 
@@ -146,6 +147,53 @@ export function skillPaceText(
   }
   if (simple || !(state.tempoCeiling > 0)) return null
   return `ceiling ${Math.round(state.tempoCeiling)} bpm`
+}
+
+/*
+ * One check in the list of checks on Progress. Whose check it is is read from the record's own stamp
+ * (a row without one is a guitar check), not from the instrument on screen, so a line can never be
+ * worded for the other side. The guitar's words are the ones the list always had.
+ */
+
+/** A check with every task of it gone well: its count is tinted. None of none is all of them, as the list always had it. */
+export function checkAllWell(check: Pick<TestRecord, 'results'>): boolean {
+  return check.results.every((r) => r.passed)
+}
+
+/**
+ * The badge in front of a check. The guitar's is the kind of check as it is stored ("checkpoint",
+ * "monthly", "placement"). Singing has one kind, and a singer knows it as the check: "checkpoint" is
+ * the Coach's own word, and the report beside the badge begins "Check: …".
+ */
+export function checkBadge(check: Pick<TestRecord, 'type' | 'instrument'>): string {
+  return instrumentOf(check) === 'voice' ? 'check' : check.type
+}
+
+/** How many of a check's tasks went well: "2/3 passed", and for a singer "2/3 done well", as the report says it. */
+export function checkTally(check: Pick<TestRecord, 'results' | 'instrument'>): string {
+  const passed = check.results.filter((r) => r.passed).length
+  return `${passed}/${check.results.length} ${instrumentOf(check) === 'voice' ? 'done well' : 'passed'}`
+}
+
+/** What the page says around the list of checks: under its title, over the list, in an empty list, and on the tile of the last one. */
+export interface CheckListWords {
+  subtitle: string
+  heading: string
+  none: string
+  last: string
+}
+
+const PLAIN_CHECK_LIST: CheckListWords = { subtitle: 'Your skills, practice time and skill checks.', heading: 'Skill checks', none: 'No skill checks yet.', last: 'Last skill check' }
+const NUMBERED_CHECK_LIST: CheckListWords = { subtitle: 'Skills, practice time and test history.', heading: 'Tests', none: 'No tests taken yet.', last: 'Last test' }
+
+/**
+ * The words around the list of checks. The guitar's follow the feedback setting, as they always did:
+ * "Skill checks" in plain feedback, "Tests" with the numbers on. Singing has a weekly check and no
+ * tests, so a singer reads the plain words either way: switching the numbers on does not turn a check
+ * into a test.
+ */
+export function checkListWords(instrument: InstrumentId, simple: boolean): CheckListWords {
+  return simple || instrument === 'voice' ? PLAIN_CHECK_LIST : NUMBERED_CHECK_LIST
 }
 
 /** Consecutive local days with at least one attempt, ending today or yesterday. */

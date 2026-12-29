@@ -1,7 +1,11 @@
 import 'fake-indexeddb/auto'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderChartVoiced } from '../../audio/guitar'
-import { encodeWav, renderDrums, SYNTH_SAMPLE_RATE } from '../../audio/synth'
+import { loadRealBank } from '../../audio/instrument/realBank.testutil'
+import { encodeWav, renderChartBacking, renderDrums, SYNTH_SAMPLE_RATE } from '../../audio/synth'
 import { renderVoiceNotes, VOICE_SYNTH_VERSION } from '../../audio/voice'
 import type { Chart, ChartNote, VoiceCue } from '../../chart/types'
 import { db } from '../../db/db'
@@ -12,6 +16,7 @@ import { VOCAL_SONGS, vocalSong } from './index'
 import { installVocalSongs, vocalSongRecord } from './install'
 import { levelDurations, VOICE_LEVELS } from './levels'
 import { renderGuideTrack, renderGuideVoice, renderScoredTrack, vocalRun, vocalRunFor } from './render'
+import { renderSungTracks, type SungJob } from './tracks'
 import type { Degree, VocalSong, VocalStep } from './types'
 
 // The chord stem is the real one (the string model, as in any test without the recordings), but a test
@@ -1281,6 +1286,556 @@ describe('the sound of a song', () => {
       expect(run.key).toBe(`${s.id}:${vocalRevision(s)}:1:4:${VOICE_SYNTH_VERSION}`)
       expect(vocalRun(s, { shift: 1, level: 4, onlyLine: 2 }).key).not.toBe(run.key)
     })
+  })
+})
+
+describe('the tracks of a song, made off the main thread', () => {
+  const s = song('sing-hot-cross-buns')
+  const rate = SYNTH_SAMPLE_RATE
+  interface Form {
+    shift: number
+    level: number
+    onlyLine?: number
+  }
+  /** A level the guide doubles, one it leaves to the singer, and one line alone. */
+  const FORMS: Form[] = [{ shift: 2, level: 0 }, { shift: -3, level: 4 }, { shift: 0, level: 1, onlyLine: 1 }]
+  const jobFor = (form: Form): SungJob => ({ chart: arrange(s, form), chords: accompanimentChart(s, form.shift, form.level, form.onlyLine), level: form.level, sampleRate: rate })
+  const bytes = async (file: Blob) => Buffer.from(await file.arrayBuffer())
+  /** Byte for byte the same file, and a WAV file. */
+  const sameFile = async (a: Blob, b: Blob) => a.type === 'audio/wav' && b.type === 'audio/wav' && (await bytes(a)).equals(await bytes(b))
+
+  /**
+   * A run made the way every run was made before: each part on this thread, the chords from the
+   * guitar's own job. Made in modules loaded afresh, so nothing comes from the memory of another test.
+   */
+  async function theOldWay(form: Form): Promise<{ chart: Chart; audio: Blob; guide: Blob }> {
+    vi.resetModules()
+    const fresh = await import('./render')
+    const run = fresh.vocalRun(s, form)
+    return { chart: run.chart, audio: run.audio, guide: await run.guide }
+  }
+
+  interface Posted {
+    type: string
+    id?: number
+    [more: string]: unknown
+  }
+  type Listener = ((e: { data: unknown }) => void) | null
+  /** What a worker answers a job with, as far as these tests read it. */
+  interface Answer {
+    id: number
+    samples?: Float32Array
+    sung?: { audio: ArrayBuffer; guide: ArrayBuffer; type: string }
+    error?: string
+  }
+
+  /**
+   * A worker in this process, and the page's side loaded afresh so that it finds this worker. Without
+   * `standIn` it is the real worker module: what the page posts is copied as a browser copies it and
+   * handed to the module's own `onmessage` a task later, and its answers come back the same way.
+   * With `standIn`, that function answers in the worker's place (undefined: no answer at all).
+   * `answered` is what the real worker module sent back, as the page received it.
+   */
+  async function withWorker(standIn?: (request: Posted) => unknown) {
+    const posted: Posted[] = []
+    const answered: Answer[] = []
+    const page: { worker: { onmessage: Listener; onerror: (() => void) | null } | null; made: number } = { worker: null, made: 0 }
+    const scope = {
+      onmessage: null as Listener,
+      postMessage(message: unknown, transfer: Transferable[] = []) {
+        const data = structuredClone(message, { transfer })
+        answered.push(data as Answer)
+        setTimeout(() => page.worker?.onmessage?.({ data }), 0)
+      },
+    }
+    class FakeWorker {
+      onmessage: Listener = null
+      onerror: (() => void) | null = null
+      constructor() {
+        page.worker = this
+        page.made++
+      }
+      postMessage(message: Posted, transfer: Transferable[] = []) {
+        posted.push(message)
+        const data = structuredClone(message, { transfer })
+        setTimeout(() => {
+          if (!standIn) return scope.onmessage?.({ data })
+          // A stand-in may take its time (a promise), as a worker does.
+          void Promise.resolve(standIn(data)).then((answer) => {
+            if (answer !== undefined && page.worker === this) this.onmessage?.({ data: answer })
+          })
+        }, 0)
+      }
+      terminate() {
+        if (page.worker === this) page.worker = null
+      }
+    }
+    vi.resetModules()
+    vi.stubGlobal('self', scope)
+    vi.stubGlobal('Worker', FakeWorker)
+    if (!standIn) await import('../../audio/synth.worker')
+    return { posted, answered, page, guitar: await import('../../audio/guitar'), render: await import('./render') }
+  }
+
+  // The trap: this file wraps guitar.ts (see the top), and a wrapped module is kept when the modules are
+  // loaded afresh. The page's side would then be the one a test before this one left behind, still
+  // holding that test's worker. These cases take the module as it is.
+  beforeEach(() => {
+    vi.doUnmock('../../audio/guitar')
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+  // What comes after this in the file finds guitar.ts wrapped again, as the top of the file says.
+  afterAll(() => {
+    vi.doMock('../../audio/guitar', async (original) => {
+      const actual = await original<typeof import('../../audio/guitar')>()
+      return { ...actual, renderChartVoiced: vi.fn(actual.renderChartVoiced) }
+    })
+  })
+
+  it('made by the tracks module, the two files of a run are byte for byte the ones a run always had', async () => {
+    for (const form of FORMS) {
+      const old = await theOldWay(form)
+      const made = renderSungTracks(jobFor(form), null)
+      expect(await sameFile(made.audio, old.audio), JSON.stringify(form)).toBe(true)
+      expect(await sameFile(made.guide, old.guide), JSON.stringify(form)).toBe(true)
+      // Two files, not one twice: the guide has the chords in it, and on a doubled level the tune.
+      expect((await bytes(made.guide)).equals(await bytes(made.audio))).toBe(false)
+    }
+  }, 30_000)
+
+  it('the scored file is the scored track and nothing more, whatever the guide gets added to it', async () => {
+    const job = jobFor(FORMS[0])
+    const made = renderSungTracks(job, null)
+    expect(await sameFile(made.audio, encodeWav(renderScoredTrack(job.chart, rate), rate))).toBe(true)
+    // The guide: the guide voice with the chord stem under it at half its level, held under full scale.
+    const stem = renderChartBacking(job.chords!, { sampleRate: rate, plucks: true, click: false, bank: null })
+    const mixed = renderGuideVoice(job.chart, job.level, rate)
+    for (let i = 0; i < Math.min(mixed.length, stem.length); i++) mixed[i] += 0.5 * stem[i]
+    const guide = new Int16Array((await made.guide.arrayBuffer()).slice(44))
+    const expected = new Int16Array((await encodeWav(mixed, rate).arrayBuffer()).slice(44))
+    expect(guide.length).toBe(expected.length)
+    // The limiter leaves a mix that never comes near full scale as it is, to within a step of 16 bits.
+    let apart = 0
+    for (let i = 0; i < guide.length; i += 37) apart = Math.max(apart, Math.abs(guide[i] - expected[i]))
+    expect(apart).toBeLessThanOrEqual(1)
+  })
+
+  it('without chords, or with chords that cannot be rendered, the guide is the voice and the click alone', async () => {
+    const job = jobFor(FORMS[0])
+    const voiceOnly = encodeWav(renderGuideVoice(job.chart, job.level, rate), rate)
+    expect(await sameFile(renderSungTracks({ ...job, chords: null }, null).guide, voiceOnly)).toBe(true)
+    // A chart of chords with no notes to read: the stem cannot be made, the song can still be listened to.
+    const broken = { ...job.chords!, notes: null } as unknown as Chart
+    const made = renderSungTracks({ ...job, chords: broken }, null)
+    expect(await sameFile(made.guide, voiceOnly)).toBe(true)
+    expect(await sameFile(made.audio, encodeWav(renderScoredTrack(job.chart, rate), rate))).toBe(true)
+  })
+
+  it('the worker makes the same two files as this thread, from one request', async () => {
+    for (const form of FORMS) {
+      const job = jobFor(form)
+      const here = renderSungTracks(job, null)
+      const { posted, guitar } = await withWorker()
+      const there = await guitar.renderSungAudio(job)
+      expect(await sameFile(there.audio, here.audio), JSON.stringify(form)).toBe(true)
+      expect(await sameFile(there.guide, here.guide), JSON.stringify(form)).toBe(true)
+      // One request holds everything: the arrangement, its chords, the level and the rate.
+      expect(posted).toEqual([{ type: 'sung', id: 1, job }])
+    }
+  }, 30_000)
+
+  it('it is the worker that made them: it answers the request once, with the two files and no error', async () => {
+    // The trap: when the worker fails, the page makes the same files itself, so equal files alone do
+    // not say who made them. A job the worker could not take (or could not copy) would pass as done there.
+    const job = jobFor(FORMS[0])
+    const here = renderSungTracks(job, null)
+    const { answered, page, guitar } = await withWorker()
+    await guitar.renderSungAudio(job)
+    expect(answered).toHaveLength(1)
+    const [answer] = answered
+    expect(Object.keys(answer).sort()).toEqual(['id', 'sung'])
+    expect(answer.id).toBe(1)
+    expect(answer.sung?.type).toBe('audio/wav')
+    // Its answer is the two files, each in a buffer of its own.
+    expect(answer.sung?.audio).toBeInstanceOf(ArrayBuffer)
+    expect(answer.sung?.guide).toBeInstanceOf(ArrayBuffer)
+    expect(answer.sung?.audio).not.toBe(answer.sung?.guide)
+    expect(Buffer.from(answer.sung!.audio).equals(await bytes(here.audio))).toBe(true)
+    expect(Buffer.from(answer.sung!.guide).equals(await bytes(here.guide))).toBe(true)
+    // And the worker is still the worker afterwards: nothing gave it up.
+    expect(page.worker).not.toBeNull()
+    expect(page.made).toBe(1)
+  })
+
+  it('what the page hands out is the worker\'s answer, byte for byte: nothing is made again on this thread', async () => {
+    // A worker that answers with files no render gives: if the page made the tracks itself, these could not come out.
+    const marked = (text: string) => new TextEncoder().encode(text).buffer as ArrayBuffer
+    const { posted, guitar } = await withWorker((request) => ({ id: request.id, sung: { audio: marked('the scored track'), guide: marked('the guide'), type: 'audio/wav' } }))
+    const made = await guitar.renderSungAudio(jobFor(FORMS[1]))
+    expect(posted.map((m) => m.type)).toEqual(['sung'])
+    expect(made.audio.type).toBe('audio/wav')
+    expect(made.guide.type).toBe('audio/wav')
+    expect(await made.audio.text()).toBe('the scored track')
+    expect(await made.guide.text()).toBe('the guide')
+  })
+
+  it('an answer that is not the two files of a song counts as no answer: the files are made on this thread', async () => {
+    // Samples are the answer to a chart or a note. Taken for a song, the Player would get no file at all.
+    const job = jobFor(FORMS[2])
+    const here = renderSungTracks(job, null)
+    const { guitar } = await withWorker((request) => ({ id: request.id, samples: new Float32Array(8) }))
+    const made = await guitar.renderSungAudio(job)
+    expect(await sameFile(made.audio, here.audio)).toBe(true)
+    expect(await sameFile(made.guide, here.guide)).toBe(true)
+  })
+
+  it('a guide that cannot be made at all is the scored track, whole, and the scored track is still made', async () => {
+    // The tune breaks while the guide voice reads it (the click and the cues never read a note's pitch).
+    const job = jobFor(FORMS[0])
+    expect(VOICE_LEVELS[job.level].doubled).toBe(true)
+    const notes = job.chart.notes.map((note, i) =>
+      i !== 1
+        ? note
+        : Object.defineProperty({ ...note }, 'midi', {
+            get(): number {
+              throw new Error('no pitch')
+            },
+          }),
+    )
+    const made = renderSungTracks({ ...job, chart: { ...job.chart, notes } }, null)
+    const scored = encodeWav(renderScoredTrack(job.chart, rate), rate)
+    expect(await sameFile(made.audio, scored)).toBe(true)
+    expect(await sameFile(made.guide, scored)).toBe(true)
+  })
+
+  it('where there is no worker, the same files are made on this thread', async () => {
+    const job = jobFor(FORMS[2])
+    const here = renderSungTracks(job, null)
+    // Nothing stubbed: this process has no Worker, as a browser without one.
+    vi.resetModules()
+    const guitar = await import('../../audio/guitar')
+    const made = await guitar.renderSungAudio(job)
+    expect(await sameFile(made.audio, here.audio)).toBe(true)
+    expect(await sameFile(made.guide, here.guide)).toBe(true)
+  })
+
+  it('a worker that cannot be started, answers with an error, or breaks: the same files, made on this thread', async () => {
+    const job = jobFor(FORMS[2])
+    const here = renderSungTracks(job, null)
+    const check = async (made: { audio: Blob; guide: Blob }, what: string) => {
+      expect(await sameFile(made.audio, here.audio), what).toBe(true)
+      expect(await sameFile(made.guide, here.guide), what).toBe(true)
+    }
+    // It cannot be started.
+    vi.resetModules()
+    vi.stubGlobal('Worker', function Refused() {
+      throw new Error('workers are not allowed here')
+    })
+    await check(await (await import('../../audio/guitar')).renderSungAudio(job), 'not started')
+    // It answers the request with an error.
+    const failing = await withWorker((request) => ({ id: request.id, error: 'out of memory' }))
+    await check(await failing.guitar.renderSungAudio(job), 'error')
+    expect(failing.posted.map((m) => m.type)).toEqual(['sung'])
+    // It breaks while the request is with it.
+    const breaking = await withWorker(() => undefined)
+    const pending = breaking.guitar.renderSungAudio(job)
+    await vi.waitFor(() => expect(breaking.posted).toHaveLength(1))
+    breaking.page.worker?.onerror?.()
+    await check(await pending, 'broke')
+    // A broken worker is not started again for the next song.
+    await check(await breaking.guitar.renderSungAudio(job), 'after it broke')
+    expect(breaking.page.made).toBe(1)
+    expect(breaking.posted).toHaveLength(1)
+  })
+
+  it('a worker that never answers is given up on, and the files are made on this thread', async () => {
+    const job = jobFor(FORMS[2])
+    const here = renderSungTracks(job, null)
+    vi.useFakeTimers()
+    const silent = await withWorker(() => undefined)
+    const pending = silent.guitar.renderSungAudio(job)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(silent.posted.map((m) => m.type)).toEqual(['sung'])
+    let done = false
+    void pending.then(() => (done = true))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(10_000)
+    const made = await pending
+    expect(await sameFile(made.audio, here.audio)).toBe(true)
+    expect(await sameFile(made.guide, here.guide)).toBe(true)
+  })
+
+  it('songs asked for one after another go to the worker one at a time: waiting for a turn is not a worker that has stopped answering', async () => {
+    // A singer taps from level to level on a slow phone, and every tap is a song to make. Sent all at
+    // once, the last would wait for the others with its own time running, be taken for a worker that
+    // never answers, and the worker would be given up: then every song still waiting is made on the page.
+    vi.useFakeTimers()
+    const marked = (text: string) => new TextEncoder().encode(text).buffer as ArrayBuffer
+    let songs = 0
+    const slow = await withWorker(
+      (request) => new Promise((resolve) => setTimeout(() => resolve({ id: request.id, sung: { audio: marked(`song ${++songs}`), guide: marked('its guide'), type: 'audio/wav' } }), 15_000)),
+    )
+    const asked = [FORMS[0], FORMS[1], FORMS[2]].map((form) => slow.guitar.renderSungAudio(jobFor(form)))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(slow.posted.map((m) => m.type)).toEqual(['sung'])
+    // Fifteen seconds each: the third is answered three quarters of a minute after it was asked for.
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(slow.posted).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(30_000)
+    const made = await Promise.all(asked)
+    // Each is the worker's own answer, in the order they were asked for, and the worker was never given up.
+    expect(await Promise.all(made.map((tracks) => tracks.audio.text()))).toEqual(['song 1', 'song 2', 'song 3'])
+    expect(slow.posted.map((m) => m.type)).toEqual(['sung', 'sung', 'sung'])
+    expect(slow.posted.map((m) => (m.job as SungJob).level)).toEqual(FORMS.map((form) => form.level))
+    expect(slow.page.made).toBe(1)
+    expect(slow.page.worker).not.toBeNull()
+  })
+
+  it('songs wait for the recorded guitar together, not one after another', async () => {
+    // A first download that stalls: every render gives it fifteen seconds and then goes ahead without
+    // it. Two songs asked for in that time have both waited by then; the second does not wait again.
+    vi.useFakeTimers()
+    const marked = (text: string) => new TextEncoder().encode(text).buffer as ArrayBuffer
+    const { posted, guitar } = await withWorker((request) => ({ id: request.id, sung: { audio: marked('scored'), guide: marked('guide'), type: 'audio/wav' } }))
+    vi.stubGlobal('fetch', () => new Promise(() => {}))
+    vi.stubGlobal('OfflineAudioContext', class {})
+    const asked = [FORMS[0], FORMS[1]].map((form) => guitar.renderSungAudio(jobFor(form)))
+    await vi.advanceTimersByTimeAsync(14_000)
+    expect(posted).toEqual([])
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(posted.map((m) => (m.job as SungJob).level)).toEqual([FORMS[0].level, FORMS[1].level])
+    const made = await Promise.all(asked)
+    expect(await Promise.all(made.map((tracks) => tracks.guide.text()))).toEqual(['guide', 'guide'])
+    expect(guitar.guitarVoice()).toBeNull()
+  })
+
+  it('a song that could not be made does not hold up the one asked for after it', async () => {
+    const job = jobFor(FORMS[2])
+    const here = renderSungTracks(job, null)
+    const { guitar } = await withWorker()
+    // No arrangement at all: nothing can be made of it, in the worker or on this thread.
+    const broken = guitar.renderSungAudio({ ...job, chart: null as unknown as Chart })
+    const next = guitar.renderSungAudio(job)
+    await expect(broken).rejects.toThrow()
+    const made = await next
+    expect(await sameFile(made.audio, here.audio)).toBe(true)
+    expect(await sameFile(made.guide, here.guide)).toBe(true)
+  })
+
+  it('with the recorded guitar loaded it is the recordings that strum under the guide, in the worker as on this thread', async () => {
+    const bank = await loadRealBank()
+    const job = jobFor(FORMS[2])
+    const recorded = renderSungTracks(job, bank)
+    const modelled = renderSungTracks(job, null)
+    // The guide is another file with the recordings in it; the scored track has no guitar in it either way.
+    expect((await bytes(recorded.guide)).equals(await bytes(modelled.guide))).toBe(false)
+    expect(await sameFile(recorded.audio, modelled.audio)).toBe(true)
+    /** A browser that can fetch and decode the recordings: the decoder hands back a fresh copy each time. */
+    const withRecordings = () => {
+      vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) }))
+      vi.stubGlobal(
+        'OfflineAudioContext',
+        class {
+          decodeAudioData(_bytes: ArrayBuffer, resolve: (b: unknown) => void) {
+            resolve({ sampleRate: bank.sampleRate, getChannelData: () => new Float32Array(bank.pcm) })
+          }
+        },
+      )
+    }
+    // The recordings go to the worker once, and the song is made there with them.
+    const { posted, guitar } = await withWorker()
+    withRecordings()
+    const there = await guitar.renderSungAudio(job)
+    expect(guitar.guitarVoice()).toBe(bank.version)
+    expect(posted.map((m) => m.type)).toEqual(['bank', 'sung'])
+    expect(await sameFile(there.audio, recorded.audio)).toBe(true)
+    expect(await sameFile(there.guide, recorded.guide)).toBe(true)
+    // A worker that fails the job took the recordings with it: they are loaded again, onto this thread,
+    // and the chords are still the recordings, not the string model.
+    const failing = await withWorker((request) => (request.type === 'bank' ? undefined : { id: request.id, error: 'out of memory' }))
+    withRecordings()
+    const here = await failing.guitar.renderSungAudio(job)
+    expect(failing.guitar.guitarVoice()).toBe(bank.version)
+    expect(await sameFile(here.guide, recorded.guide)).toBe(true)
+  }, 30_000)
+
+  it('the guitar asks the worker for a chart exactly as it did, and a song being made beside it changes neither answer', async () => {
+    const job = jobFor(FORMS[1])
+    const chart = accompanimentChart(s, 1, 2)
+    const options = { sampleRate: rate, plucks: true, click: false }
+    const { posted, guitar } = await withWorker()
+    const [strummed, sung] = await Promise.all([guitar.renderChartVoiced(chart, options), guitar.renderSungAudio(job)])
+    // The request of a chart: these fields and no other, as before there was a song to sing.
+    expect(posted.find((m) => m.type === 'chart')).toEqual({ type: 'chart', id: expect.any(Number), chart, options })
+    expect(posted.map((m) => m.type).sort()).toEqual(['chart', 'sung'])
+    expect(new Set(posted.map((m) => m.id)).size).toBe(2)
+    // Its answer is the samples the same render gives on this thread, played by the string model.
+    expect(strummed.voice).toBeNull()
+    expect(Buffer.from(strummed.samples.buffer).equals(Buffer.from(renderChartBacking(chart, { ...options, bank: null }).buffer))).toBe(true)
+    const here = renderSungTracks(job, null)
+    expect(await sameFile(sung.audio, here.audio)).toBe(true)
+    expect(await sameFile(sung.guide, here.guide)).toBe(true)
+  }, 30_000)
+
+  describe('a run made ready (prepareVocalRun)', () => {
+    it('is the run that was always made, byte for byte, with every sound of it made in the worker', async () => {
+      for (const form of FORMS) {
+        const old = await theOldWay(form)
+        const { posted, render } = await withWorker()
+        const run = await render.prepareVocalRun(s, form)
+        expect(run.chart).toEqual(old.chart)
+        expect(run).toMatchObject({ song: s, shift: form.shift, level: form.level })
+        expect(run.onlyLine).toBe(form.onlyLine)
+        expect(await sameFile(run.audio, old.audio), JSON.stringify(form)).toBe(true)
+        expect(await sameFile(await run.guide, old.guide), JSON.stringify(form)).toBe(true)
+        // One request for all of it. The chords are not asked for on their own, as the old way asks for them.
+        expect(posted.map((m) => m.type)).toEqual(['sung'])
+        expect(posted[0].job).toEqual(jobFor(form))
+      }
+    }, 30_000)
+
+    it('is kept with the runs made the old way: the same object for the same song, key, level and line', async () => {
+      const { posted, render } = await withWorker()
+      const form = { shift: 1, level: 3 }
+      const run = await render.prepareVocalRun(s, form)
+      expect(await render.prepareVocalRun(s, form)).toBe(run)
+      expect(render.vocalRun(s, form)).toBe(run)
+      // What is asked for is read as the arrangement reads it: a level past the last is the last one.
+      const last = await render.prepareVocalRun(s, { shift: 1, level: 9 })
+      expect(last.level).toBe(5)
+      expect(await render.prepareVocalRun(s, { shift: 1, level: 5 })).toBe(last)
+      expect(last.key).toBe(`${s.id}:${vocalRevision(s)}:1:5:${VOICE_SYNTH_VERSION}`)
+      // And a run made the old way is not made a second time by asking for it this way.
+      const old = render.vocalRun(s, { shift: 1, level: 2, onlyLine: 0 })
+      expect(await render.prepareVocalRun(s, { shift: 1, level: 2, onlyLine: 0 })).toBe(old)
+      expect(posted.filter((m) => m.type === 'sung')).toHaveLength(2)
+    })
+
+    it('asked for twice while it is being made, is made once', async () => {
+      const { posted, render } = await withWorker()
+      const form = { shift: -1, level: 2 }
+      const [first, second] = await Promise.all([render.prepareVocalRun(s, form), render.prepareVocalRun(s, form)])
+      expect(second).toBe(first)
+      expect(posted.filter((m) => m.type === 'sung')).toHaveLength(1)
+    })
+
+    it('made the old way while it is being made, is that one run, and is handed out when its guide exists', async () => {
+      // The run made on this thread is kept first, and its guide is still on its way: its chords are a
+      // job of their own, behind the song's. Handed out the moment the worker answers the song, it
+      // would be a run with half of its sound.
+      const gates = { sung: () => {}, chart: () => {} }
+      const open = { sung: new Promise<void>((resolve) => (gates.sung = resolve)), chart: new Promise<void>((resolve) => (gates.chart = resolve)) }
+      const { posted, render } = await withWorker(async (request) => {
+        if (request.type === 'sung') {
+          await open.sung
+          const made = renderSungTracks(request.job as SungJob, null)
+          return { id: request.id, sung: { audio: await made.audio.arrayBuffer(), guide: await made.guide.arrayBuffer(), type: made.audio.type } }
+        }
+        await open.chart
+        return { id: request.id, samples: renderChartBacking(request.chart as Chart, { ...(request.options as object), bank: null }) }
+      })
+      const tasks = async () => {
+        for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      const form = { shift: 3, level: 3 }
+      const preparing = render.prepareVocalRun(s, form)
+      await vi.waitFor(() => expect(posted.map((m) => m.type)).toEqual(['sung']))
+      const old = render.vocalRun(s, form)
+      await vi.waitFor(() => expect(posted.map((m) => m.type)).toEqual(['sung', 'chart']))
+      let handedOut = false
+      void preparing.then(() => (handedOut = true))
+      // The worker answers the song: the run is there, but the one that is kept has no guide yet.
+      gates.sung()
+      await tasks()
+      expect(handedOut).toBe(false)
+      gates.chart()
+      const run = await preparing
+      expect(run).toBe(old)
+      expect(await sameFile(await run.guide, renderSungTracks(jobFor(form), null).guide)).toBe(true)
+      // Asked for again, it is still that one, and nothing more is asked of the worker.
+      expect(await render.prepareVocalRun(s, form)).toBe(old)
+      expect(posted).toHaveLength(2)
+    })
+
+    it('a run that could not be made is not kept: asked for again, it is made again, and this time it comes', async () => {
+      // The first answer is an error, and the rest of the job cannot be done on this thread either: no
+      // files to copy the tracks into. Then the browser is itself again.
+      const { render } = await withWorker((request) => ({ id: request.id, error: 'out of memory' }))
+      const form = { shift: -2, level: 1 }
+      const RealBlob = Blob
+      vi.stubGlobal(
+        'Blob',
+        class {
+          constructor() {
+            throw new RangeError('Array buffer allocation failed')
+          }
+        },
+      )
+      await expect(render.prepareVocalRun(s, form)).rejects.toThrow('Array buffer allocation failed')
+      vi.stubGlobal('Blob', RealBlob)
+      const run = await render.prepareVocalRun(s, form)
+      expect(run.chart).toEqual(arrange(s, form))
+      expect(await sameFile(run.audio, encodeWav(renderScoredTrack(run.chart, rate), rate))).toBe(true)
+      // And it is kept now, as any run.
+      expect(await render.prepareVocalRun(s, form)).toBe(run)
+    })
+
+    it('for a singer, is in the key their range gives the song, and nothing for a song that is not one to sing', async () => {
+      const { render } = await withWorker()
+      const range = { low: 48, high: 60 }
+      const chosen = songKey(s, range).shift
+      const placed = await render.prepareVocalRunFor(s.id, { range, nudge: -2 }, 2, 1)
+      expect(placed?.fits).toBe(true)
+      expect(placed?.run.shift).toBe(chosen - 2)
+      expect(placed?.run.chart.voice?.onlyLine).toBe(1)
+      expect(placed?.run).toBe(render.vocalRunFor(s.id, { range, nudge: -2 }, 2, 1)?.run)
+      expect((await render.prepareVocalRunFor('sing-amazing-grace', { range: DEFAULT_RANGES.lower }, 2))?.fits).toBe(false)
+      expect(await render.prepareVocalRunFor('ode-to-joy', { range }, 2)).toBeNull()
+      expect(await render.prepareVocalRunFor(undefined, {}, 2)).toBeNull()
+    })
+
+    it('where there is no worker it is the same run, made on this thread', async () => {
+      const form = FORMS[2]
+      const old = await theOldWay(form)
+      vi.resetModules()
+      const render = await import('./render')
+      const run = await render.prepareVocalRun(s, form)
+      expect(await sameFile(run.audio, old.audio)).toBe(true)
+      expect(await sameFile(await run.guide, old.guide)).toBe(true)
+    })
+  })
+
+  it('the worker imports the tracks module and never the page that asks it: not the worker\'s own client, not the runs, no screen', () => {
+    // A worker that imports its own client is refused by the bundler ("Circular worker imports detected"),
+    // and one that imports the runs would carry the profile and the database into the worker with it.
+    const src = fileURLToPath(new URL('../../', import.meta.url))
+    const seen = new Set<string>()
+    const walk = (file: string): void => {
+      if (seen.has(file)) return
+      seen.add(file)
+      const source = readFileSync(file, 'utf8')
+      // Every import that leaves code behind: `import type` lines are erased before the bundler sees them.
+      for (const [, typeOnly, from] of source.matchAll(/^(?:import|export)\s+(type\s+)?[^'"]*?from\s+'(\.[^']+)'/gms)) {
+        if (typeOnly) continue
+        const base = join(dirname(file), from)
+        const found = [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), base].find((candidate) => existsSync(candidate))
+        expect(found, `${from} imported by ${relative(src, file)}`).toBeDefined()
+        // Data (the list of recorded notes) imports nothing.
+        if (/\.tsx?$/.test(found as string)) walk(found as string)
+        else seen.add(found as string)
+      }
+    }
+    walk(join(src, 'audio/synth.worker.ts'))
+    const reached = [...seen].map((file) => relative(src, file)).sort()
+    expect(reached).toContain('songs/vocal/tracks.ts')
+    for (const file of reached) expect(file).not.toMatch(/^(audio\/guitar|songs\/vocal\/(render|useVocalRun|install|index)|features\/|db\/|training\/|app\/)/)
+    // It stays small: the synth, the guide voice, the tracks, and what those need.
+    expect(reached.length).toBeLessThan(20)
   })
 })
 

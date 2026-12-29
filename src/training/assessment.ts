@@ -12,11 +12,11 @@ import {
   PLACEMENT_STOP_AFTER_FAILS,
   TEST_PASS,
   UNLOCK_RATING,
-  VOICE_TEST_PASS,
 } from './constants'
 import { itemDifficulty } from './difficulty'
 import { exerciseParams } from './exercises'
 import { stepWithin, tempoProgressRating } from './learner'
+import { reachesMark } from './review'
 import { prerequisitesSolid } from './skills'
 import type {
   Attempt,
@@ -188,28 +188,9 @@ export function nextPlacementTask(tasks: TestTask[], results: TestTaskResult[]):
   return tasks.find((t) => !done.has(t.id)) ?? null
 }
 
-/**
- * Room for the last digit of a sum. A note that is hit and not perfect counts four fifths, and four
- * fifths cannot be written exactly in floating point: 43 such notes of 43 add up to
- * 0.7999999999999999, one digit under a pass mark of 0.8, and so do 4 clean notes, 1 such note and
- * 1 miss of 6. A run that is really under a mark given in whole percent is under it by at least one
- * part in five hundred times its number of notes, so this decides nothing but that last digit.
- */
-const MARK_TOLERANCE = 1e-9
-
-/**
- * Whether an accuracy reaches a pass mark, counted as the rule is written and not to the last digit
- * of the sum. The verdict (`meetsCriteria`) and the card that explains it (taskResult.ts) both ask
- * here, so they cannot disagree. At the guitar's mark of 0.85 no mix of perfect, good and missed
- * notes comes out a digit under (every mix of up to 3000 notes was counted through), so no guitar
- * verdict changes; it is the sung mark of 0.8 that needs it.
- *
- * Asked as "not under the mark", as the rule always was: a result with no numbers in it (nothing in
- * the app writes one) is then read exactly as before, and not turned round by the way this is put.
- */
-export function reachesMark(accuracy: number, mark: number): boolean {
-  return !(accuracy + MARK_TOLERANCE < mark)
-}
+// Whether an accuracy reaches a mark, with room for the last digit of the sum: see review.ts, where it
+// is kept so that the song rules and the planner can ask the same question without importing the checks.
+export { reachesMark }
 
 /** Pass check for raw numbers against criteria. */
 export function meetsCriteria(criteria: PassCriteria, result: AttemptResult): boolean {
@@ -276,6 +257,12 @@ export interface CheckCopy {
   retention: (skillName: string) => string
   /** Title of the song task. `level` is the level index, 0 to 5. */
   song: (songTitle: string, level: number) => string
+  /**
+   * The sentence under that title, which asks for the song. `verb` is the word the instructions of the
+   * check begin with, `level` the level index, and `fullSpeed` whether the song is asked for at full
+   * speed (false where a song has a single speed, see `songsHaveSpeeds`).
+   */
+  songInstructions: (verb: string, songTitle: string, level: number, fullSpeed: boolean) => string
   /** One line of the report: a task, and how it went. */
   line: (taskTitle: string, passed: boolean) => string
   /** The first line of the report: how many of the tasks went well. */
@@ -287,6 +274,7 @@ const GUITAR_CHECK_COPY: CheckCopy = {
   focus: (skillName) => `Focus: ${skillName}`,
   retention: (skillName) => `Retention: ${skillName}`,
   song: (songTitle, level) => `Stretch: ${songTitle} (Level ${level + 1})`,
+  songInstructions: (verb, songTitle, level, fullSpeed) => `${verb} ${songTitle} at Level ${level + 1}${fullSpeed ? ', full speed' : ''}.`,
   line: (taskTitle, passed) => `${taskTitle}: ${passed ? 'passed' : 'not yet'}`,
   headline: (type, passed, tasks) => `${type === 'checkpoint' ? 'Checkpoint' : 'Monthly check'}: ${passed} of ${tasks} passed`,
 }
@@ -297,37 +285,11 @@ function checkCopy(given: Partial<CheckCopy> = {}): CheckCopy {
     focus: given.focus ?? GUITAR_CHECK_COPY.focus,
     retention: given.retention ?? GUITAR_CHECK_COPY.retention,
     song: given.song ?? GUITAR_CHECK_COPY.song,
+    songInstructions: given.songInstructions ?? GUITAR_CHECK_COPY.songInstructions,
     line: given.line ?? GUITAR_CHECK_COPY.line,
     headline: given.headline ?? GUITAR_CHECK_COPY.headline,
   }
 }
-
-/**
- * The six levels of a song to sing, by the names the song page gives them. They are written out here
- * because this file knows nothing of songs, and the words of a check come in through its options as
- * the verb does. The trap is a level renamed in one place only: a test holds this list to the levels
- * themselves (VOICE_LEVELS), name for name.
- */
-const SUNG_LEVEL_NAMES: readonly string[] = ['Echo each line', 'Echo two lines', 'Whole tune', 'In tune', 'Hold the long notes', 'Performance']
-
-/**
- * A singer's words. "Focus", "Retention" and "Stretch" are the Coach's own book-keeping: a singer is
- * told what is sung, and nothing else. A song is named with its level as the song page names it
- * ("Hot Cross Buns (Echo two lines)"), and a task went "done well" or "not yet".
- */
-const VOICE_CHECK_COPY: CheckCopy = {
-  focus: (skillName) => skillName,
-  retention: (skillName) => skillName,
-  song: (songTitle, level) => (SUNG_LEVEL_NAMES[level] === undefined ? songTitle : `${songTitle} (${SUNG_LEVEL_NAMES[level]})`),
-  line: (taskTitle, passed) => `${taskTitle}: ${passed ? 'done well' : 'not yet'}`,
-  headline: (_type, passed, tasks) => `Check: ${passed} of ${tasks} done well`,
-}
-
-/**
- * The weekly check of a singer (docs/SINGING.md §6 and §12.14). The Coach adds `paramsFor` with the
- * singer's range and reachable steps. The same options word the report (`applyTestResults`).
- */
-export const VOICE_CHECK_OPTIONS: CheckpointOptions = { criteria: VOICE_TEST_PASS, verb: 'Sing', maxBars: 8, songsHaveSpeeds: false, copy: VOICE_CHECK_COPY }
 
 /** Checkpoint tasks (docs §7): focus skill, retention task, stretch song. */
 export function checkpointTasks(
@@ -405,7 +367,7 @@ export function checkpointTasks(
     tasks.push({
       id: 'checkpoint-03',
       title: copy.song(stretch.song.title, stretch.level),
-      instructions: `${verb} ${stretch.song.title} at Level ${stretch.level + 1}${options.songsHaveSpeeds === false ? '' : ', full speed'}.`,
+      instructions: copy.songInstructions(verb, stretch.song.title, stretch.level, options.songsHaveSpeeds !== false),
       skillIds: [],
       generatorId: 'song',
       params: { tempo: stretch.song.bpm, bars: 0, songId: stretch.song.id, level: stretch.level },

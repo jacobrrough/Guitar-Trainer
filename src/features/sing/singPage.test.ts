@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderChartVoiced } from '../../audio/guitar'
+import { renderChartVoiced, renderSungAudio } from '../../audio/guitar'
+import { SYNTH_SAMPLE_RATE } from '../../audio/synth'
 import type { ScoreRecord } from '../../db/db'
 import { DEFAULT_RANGES, MAX_KEY_NUDGE } from '../../music/keys'
-import { arrange, songKey, songSpan, VOCAL_SONGS, VOICE_LEVELS, vocalSong, type VocalSong } from '../../songs/vocal'
-import { vocalRunFor } from '../../songs/vocal/render'
+import { accompanimentChart, arrange, songKey, songSpan, VOCAL_SONGS, VOICE_LEVELS, vocalSong, type VocalSong } from '../../songs/vocal'
+import { prepareVocalRunFor, vocalRunFor } from '../../songs/vocal/render'
+import { renderSungTracks, type SungJob } from '../../songs/vocal/tracks'
 import { afterPaint, GETTING_READY, useVocalRun, useVocalRunState, type VocalRunState } from '../../songs/vocal/useVocalRun'
 import { SONG_LEVEL_UP_ACCURACY } from '../../training/constants'
 import { attemptPerformance } from '../../training/performance'
@@ -31,17 +33,22 @@ import {
   startLevel,
 } from './singPage'
 
-// The chords are not what these tests are about: an empty stem, at once, unless a test says otherwise.
+// The job that makes the two tracks of a run (in the worker, in a browser), wrapped so a test can see
+// what is asked of it, hold its answer back, or answer in its place. The chords are not what these
+// tests are about: unless a test says otherwise the job is done at once, without them (`noChords`).
 vi.mock('../../audio/guitar', async (original) => {
   const actual = await original<typeof import('../../audio/guitar')>()
-  return { ...actual, renderChartVoiced: vi.fn(actual.renderChartVoiced) }
+  return { ...actual, renderChartVoiced: vi.fn(actual.renderChartVoiced), renderSungAudio: vi.fn(actual.renderSungAudio) }
 })
 
-// The real thing, wrapped so a test can see when the sound of a run is made, and make it break.
+// The real thing, wrapped so a test can see when a run is made ready, and make it break.
 vi.mock('../../songs/vocal/render', async (original) => {
   const actual = await original<typeof import('../../songs/vocal/render')>()
-  return { ...actual, vocalRunFor: vi.fn(actual.vocalRunFor) }
+  return { ...actual, prepareVocalRunFor: vi.fn(actual.prepareVocalRunFor) }
 })
+
+/** The two tracks of a job made here and now, with no chords under the guide: voice and click. */
+const noChords = async (job: SungJob) => renderSungTracks({ ...job, chords: null }, null)
 
 /**
  * The hooks of `useVocalRun.ts` without a screen. There is no renderer in these tests, so the three
@@ -495,6 +502,40 @@ describe('the six levels', () => {
     }
   })
 
+  it('a run that is exactly nine tenths is done well, though its sum comes out a digit under', () => {
+    // 13 notes in the middle, 4 inside the band and 1 not, of 18, count 16.2 of 18. Added up in floating
+    // point that is 0.8999999999999999: the Coach moves the song up, and the page must say so too.
+    expect((13 + 0.8 * 4) / 18).toBeLessThan(SONG_LEVEL_UP_ACCURACY)
+    expect(nextLevelAfter(2, summaryOf(13, 4, 1))).toBe(3)
+    expect(nextLevelAfter(2, summaryOf(9, 9, 0))).toBe(3)
+    expect(levelRows({ '1': best(13, 4, 1), '2': best(9, 9, 0) }).slice(0, 2).map((r) => r.tone)).toEqual(['ok', 'ok'])
+    // Every note counted and the level is done well: the next level is offered, and nothing is "still to do".
+    expect(closerLine(summaryOf(9, 9, 0))).toBeNull()
+    // One of the notes that only just counted is missed instead: really under the mark.
+    expect(nextLevelAfter(2, summaryOf(13, 3, 2))).toBeNull()
+    expect(levelRows({ '1': best(13, 3, 2) })[0].tone).toBe('accent')
+    expect(closerLine(summaryOf(8, 10, 0))).toBe(SING_COPY.closer)
+  })
+
+  it('for every mix of notes up to 200 a level is done well exactly when 10 x notes in the middle + 8 x notes inside reach 9 x notes', () => {
+    const off: string[] = []
+    for (let total = 1; total <= 200; total++) {
+      for (let goods = 0; goods <= total; goods++) {
+        for (let perfects = 0; perfects + goods <= total; perfects++) {
+          const misses = total - perfects - goods
+          const inWholeNumbers = 10 * perfects + 8 * goods >= 9 * total
+          const offered = nextLevelAfter(2, { perfects, goods, misses }) !== null
+          const marked = levelRows({ '1': best(perfects, goods, misses) })[0].tone === 'ok'
+          // The line about what is still to do is for a run where every note counted and the level is not done yet.
+          const stillToDo = closerLine({ perfects, goods, misses }) !== null
+          const agree = offered === inWholeNumbers && marked === inWholeNumbers && stillToDo === (misses === 0 && !inWholeNumbers)
+          if (!agree && off.length < 5) off.push(`${perfects}+${goods}/${total}`)
+        }
+      }
+    }
+    expect(off).toEqual([])
+  })
+
   it('say what is still to do when every note counted and the next level is not offered yet', () => {
     // "17 of 17 notes" and no next level would be a riddle. One line says what the next step is.
     expect(closerLine(summaryOf(0, 17, 0))).toBe('Next, keep your dot in the middle of each bar, right to the end.')
@@ -761,7 +802,8 @@ describe('a song made ready for one run (useVocalRunState)', () => {
   const settle = async () => {
     for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0))
   }
-  const made = () => vi.mocked(vocalRunFor).mock.calls.length
+  /** How many times a run was asked to be made ready. */
+  const made = () => vi.mocked(prepareVocalRunFor).mock.calls.length
   const ready = (state: VocalRunState) => {
     if (state.status !== 'ready') throw new Error(`the run is ${state.status}, not ready`)
     return state.run
@@ -770,15 +812,16 @@ describe('a song made ready for one run (useVocalRunState)', () => {
   beforeEach(() => {
     screen.unmount()
     screen.setProfile(undefined)
-    vi.mocked(vocalRunFor).mockClear()
+    vi.mocked(prepareVocalRunFor).mockClear()
     vi.mocked(renderChartVoiced).mockClear()
-    vi.mocked(renderChartVoiced).mockImplementation(async () => ({ samples: new Float32Array(1), voice: null }))
+    vi.mocked(renderSungAudio).mockClear()
+    vi.mocked(renderSungAudio).mockImplementation(noChords)
   })
   afterEach(async () => {
     screen.unmount()
     await settle()
     const actual = await vi.importActual<typeof import('../../audio/guitar')>('../../audio/guitar')
-    vi.mocked(renderChartVoiced).mockImplementation(actual.renderChartVoiced)
+    vi.mocked(renderSungAudio).mockImplementation(actual.renderSungAudio)
   })
 
   it('makes no sound inside a render: the first answer is "preparing", and the tracks are made after it', async () => {
@@ -787,7 +830,7 @@ describe('a song made ready for one run (useVocalRunState)', () => {
     // Rendered again and again before the page could paint: still nothing made.
     expect(render()).toEqual({ status: 'preparing' })
     expect(made()).toBe(0)
-    expect(renderChartVoiced).not.toHaveBeenCalled()
+    expect(renderSungAudio).not.toHaveBeenCalled()
     await settle()
     expect(made()).toBe(1)
     const run = ready(render())
@@ -795,6 +838,28 @@ describe('a song made ready for one run (useVocalRunState)', () => {
     expect(run.audio.type).toBe('audio/wav')
     expect(run.guide.type).toBe('audio/wav')
     expect(run.guide).not.toBe(run.audio)
+  })
+
+  it('hands every sound of the run to one job, which a browser does in its worker: the page itself only arranges the song', async () => {
+    // A whole song held the page for the better part of a second on a slow phone while its click, its
+    // cues, the guide voice and two WAV files were made after the paint. Now the page asks once and waits.
+    screen.setProfile({ range })
+    render(1)
+    await settle()
+    const run = ready(render(1))
+    const shift = songKey(s, range).shift
+    expect(vi.mocked(renderSungAudio).mock.calls).toEqual([[{ chart: arrange(s, { shift, level: 1 }), chords: accompanimentChart(s, shift, 1), level: 1, sampleRate: SYNTH_SAMPLE_RATE }]])
+    // The chords are part of that job: they are not asked of the guitar on their own, as they were.
+    expect(renderChartVoiced).not.toHaveBeenCalled()
+    // What the job answers with is what the Player gets, the very files.
+    const answered = await vi.mocked(renderSungAudio).mock.results[0].value
+    expect(run.audio).toBe(answered.audio)
+    expect(run.guide).toBe(answered.guide)
+    // One line alone is one job too, for that line.
+    render(1, { onlyLine: 2 })
+    await settle()
+    expect(vi.mocked(renderSungAudio).mock.calls.at(-1)?.[0]).toEqual({ chart: arrange(s, { shift, level: 1, onlyLine: 2 }), chords: accompanimentChart(s, shift, 1, 2), level: 1, sampleRate: SYNTH_SAMPLE_RATE })
+    expect(vi.mocked(renderSungAudio)).toHaveBeenCalledTimes(2)
   })
 
   it('is "preparing" while the singing profile is still being read, and makes nothing for it', async () => {
@@ -929,9 +994,9 @@ describe('a song made ready for one run (useVocalRunState)', () => {
     // A key no other test opens, so neither level is in memory already and both ask for their chords.
     const mine = { range: { ...range, low: 49, high: 61 }, keyNudge: { [s.id]: 1 } }
     screen.setProfile(mine)
-    // The chords of the first level opened are slow to come; those of the second are there at once.
+    // The tracks of the first level opened are slow to come; those of the second are there at once.
     let release = (): void => {}
-    vi.mocked(renderChartVoiced).mockImplementationOnce(() => new Promise((resolve) => (release = () => resolve({ samples: new Float32Array(1), voice: null }))))
+    vi.mocked(renderSungAudio).mockImplementationOnce((job) => new Promise((resolve) => (release = () => resolve(noChords(job)))))
     render(5)
     await settle()
     expect(render(5)).toEqual({ status: 'preparing' })
@@ -950,7 +1015,8 @@ describe('a song made ready for one run (useVocalRunState)', () => {
     render(5)
     render(1)
     await settle()
-    expect(vi.mocked(vocalRunFor).mock.calls.map(([, , level]) => level)).toEqual([1])
+    expect(vi.mocked(prepareVocalRunFor).mock.calls.map(([, , level]) => level)).toEqual([1])
+    expect(vi.mocked(renderSungAudio).mock.calls.map(([job]) => job.level)).toEqual([1])
     expect(ready(render(1)).chart.voice?.judge).toEqual(VOICE_LEVELS[1].judge)
   })
 
@@ -964,7 +1030,7 @@ describe('a song made ready for one run (useVocalRunState)', () => {
 
   it('says so when the tracks could not be made, and is ready again when something else is asked for', async () => {
     screen.setProfile({ range: { ...range, low: 47, high: 59 } })
-    vi.mocked(vocalRunFor).mockImplementationOnce(() => {
+    vi.mocked(prepareVocalRunFor).mockImplementationOnce(() => {
       throw new RangeError('Array buffer allocation failed')
     })
     render(2)
@@ -978,10 +1044,27 @@ describe('a song made ready for one run (useVocalRunState)', () => {
     expect(render(3).status).toBe('ready')
   })
 
+  it('says so as well when the job that makes the tracks fails, in the worker and on this thread after it', async () => {
+    // The job itself falls back to this thread when the worker fails. When that fails too there is no sound to hand out.
+    screen.setProfile({ range: { ...range, low: 44, high: 59 } })
+    vi.mocked(renderSungAudio).mockRejectedValueOnce(new RangeError('Array buffer allocation failed'))
+    render(2)
+    await settle()
+    expect(render(2)).toEqual({ status: 'failed' })
+    await settle()
+    expect(vi.mocked(renderSungAudio)).toHaveBeenCalledTimes(1)
+    // Nothing of the run that failed was kept: opened again, it is made, and this time it comes.
+    screen.unmount()
+    expect(render(2)).toEqual({ status: 'preparing' })
+    await settle()
+    expect(render(2).status).toBe('ready')
+    expect(vi.mocked(renderSungAudio)).toHaveBeenCalledTimes(2)
+  })
+
   it('after the tracks could not be made, leaving the screen and opening it again tries again', async () => {
     // The page says "Go back and open it again", so that has to be worth doing.
     screen.setProfile({ range: { ...range, low: 46, high: 59 } })
-    vi.mocked(vocalRunFor).mockImplementationOnce(() => {
+    vi.mocked(prepareVocalRunFor).mockImplementationOnce(() => {
       throw new RangeError('Array buffer allocation failed')
     })
     render(1)
@@ -1053,20 +1136,20 @@ describe('the run alone, for a screen that only waits for it (useVocalRun)', () 
   beforeEach(() => {
     screen.unmount()
     screen.setProfile({ range: starting('higher') })
-    vi.mocked(vocalRunFor).mockClear()
-    vi.mocked(renderChartVoiced).mockImplementation(async () => ({ samples: new Float32Array(1), voice: null }))
+    vi.mocked(prepareVocalRunFor).mockClear()
+    vi.mocked(renderSungAudio).mockImplementation(noChords)
   })
   afterEach(async () => {
     screen.unmount()
     await settle()
     const actual = await vi.importActual<typeof import('../../audio/guitar')>('../../audio/guitar')
-    vi.mocked(renderChartVoiced).mockImplementation(actual.renderChartVoiced)
+    vi.mocked(renderSungAudio).mockImplementation(actual.renderSungAudio)
   })
 
   it('is nothing until both tracks exist, then the run, and makes no sound inside a render either', async () => {
     const useIt = () => useVocalRun({ builtinId: s.id }, 2)
     expect(screen.render(useIt)).toBeNull()
-    expect(vocalRunFor).not.toHaveBeenCalled()
+    expect(prepareVocalRunFor).not.toHaveBeenCalled()
     await settle()
     const run = screen.render(useIt)
     expect(run?.chart).toEqual(arrange(s, { shift: songKey(s, DEFAULT_RANGES.higher).shift, level: 2 }))
@@ -1079,7 +1162,7 @@ describe('the run alone, for a screen that only waits for it (useVocalRun)', () 
     expect(screen.render(useIt)).toBeNull()
     await settle()
     expect(screen.render(useIt)).toBeNull()
-    expect(vocalRunFor).not.toHaveBeenCalled()
+    expect(prepareVocalRunFor).not.toHaveBeenCalled()
   })
 })
 

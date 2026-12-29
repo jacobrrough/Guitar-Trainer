@@ -9,12 +9,10 @@
  */
 import { BAND_THRESHOLDS, MILESTONE_TEMPO_STEP, STREAK_MILESTONES } from './constants'
 import { effectiveRating, masteryBand, stepWithin } from './learner'
+import { songLevelDone } from './review'
 import { prerequisitesSolid } from './skills'
 import type { InstrumentId, MasteryBand, Milestone, SkillDef, SkillState, SongItemState, TestRecord, TestType } from './types'
 import { skillOpener, type OpenContext } from './unlock'
-
-/** Accuracy at which a song level counts as mastered. */
-const SONG_MASTERED_ACCURACY = 0.9
 
 /** Band order, lowest first: new, learning, developing, solid, mastered. */
 const BAND_ORDER: MasteryBand[] = BAND_THRESHOLDS.map((t) => t.band).reverse()
@@ -160,11 +158,16 @@ export function streakMilestone(before: number, after: number, now: number): Mil
   }
 }
 
-/** First time a song level reaches 90 % best accuracy. */
+/**
+ * First time a song level reaches 90 % best accuracy: mastered is the level being done, the mark at
+ * which the plan moves the song up, and it is asked the same way (`songLevelDone`). A best run that is
+ * exactly nine tenths and adds up a digit under is mastered, and is not announced a second time by the
+ * next better run.
+ */
 export function songMilestone(songTitle: string, before: SongItemState | null, after: SongItemState, now: number, instrument: InstrumentId = 'guitar'): Milestone | null {
   const was = before?.bestAccuracy ?? 0
   const is = after.bestAccuracy ?? 0
-  if (was >= SONG_MASTERED_ACCURACY || is < SONG_MASTERED_ACCURACY) return null
+  if (songLevelDone(was) || !songLevelDone(is)) return null
   return {
     at: now,
     type: 'song',
@@ -184,15 +187,21 @@ function isoDate(ts: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
-/** A test where every task passed. */
-export function testMilestone(record: TestRecord, now: number): Milestone | null {
-  if (record.results.length === 0 || !record.results.every((r) => r.passed)) return null
+/**
+ * A test where every task passed. A singer reads that the weekly check went well: the report beside it
+ * says "Check: 2 of 2 done well", so "Checkpoint test passed" would be the guitar talking. As for the
+ * other milestones, only the two lines that are read differ.
+ */
+export function testMilestone(record: TestRecord, now: number, instrument: InstrumentId = 'guitar'): Milestone | null {
+  const tasks = record.results.length
+  if (tasks === 0 || !record.results.every((r) => r.passed)) return null
+  const sung = instrument === 'voice'
   return {
     at: now,
     type: 'test',
-    title: `${TEST_LABELS[record.type]} test passed`,
-    detail: `You passed all ${record.results.length} tasks.`,
-    value: record.results.length,
+    title: sung ? 'Your weekly check went well' : `${TEST_LABELS[record.type]} test passed`,
+    detail: sung ? `You did ${tasks === 1 ? 'its one task' : `all ${tasks} tasks`} well.` : `You passed all ${tasks} tasks.`,
+    value: tasks,
     key: `test:${record.type}:${isoDate(record.at)}`,
   }
 }

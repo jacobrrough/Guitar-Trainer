@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  VOICE_CHECK_OPTIONS,
   applyPlacement,
   applyTestResults,
   checkpointTasks,
@@ -11,6 +10,7 @@ import {
   monthlyTasks,
   nextPlacementTask,
   placementLadder,
+  reachesMark,
   shouldStopPlacement,
 } from './assessment'
 import type { LadderSpec } from './assessment'
@@ -19,6 +19,7 @@ import {
   CEILING_MIN_ACCURACY,
   REP_DOWN_ACCURACY,
   REP_FALLBACK_ACCURACY,
+  SONG_LEVEL_UP_ACCURACY,
   SONG_SLOW_DOWN_ACCURACY,
   SONG_TARGET_ACCURACY,
   TEST_PASS,
@@ -31,6 +32,7 @@ import { DEFAULT_TUNING } from './exercises/builder'
 import { exerciseParams, generateExercise } from './exercises'
 import { SKILLS, SKILLS_BY_ID } from './skills'
 import type { Attempt, AttemptResult, LearnerModel, Profile, SkillDef, SkillState, SongSummary, TestTaskResult } from './types'
+import { VOICE_CHECK_OPTIONS } from './voicePlan'
 
 const DAY = 86_400_000
 
@@ -228,6 +230,18 @@ describe('the pass mark and the last digit of a sum', () => {
     for (const criteria of [TEST_PASS, VOICE_TEST_PASS]) {
       for (const r of noNumbers) expect(meetsCriteria(criteria, r)).toBe(asItWas(criteria, r))
     }
+  })
+
+  it('nine tenths, where a song level is done, is a digit out for many mixes: asked through the same room for a digit it is the rule', () => {
+    expect(SONG_LEVEL_UP_ACCURACY).toBe(0.9)
+    const stored = (p: number, g: number, t: number) => attemptPerformance(run(p, g, t)).acc
+    // Compared on its own, the accuracy the Coach stores is under the mark for runs that are exactly on it (the first few).
+    expect(mixesWhere((p, g, t) => stored(p, g, t) >= SONG_LEVEL_UP_ACCURACY !== reaches(90, p, g, t))).toEqual(['13+4/18', '9+9/18', '21+3/26', '17+8/26', '13+13/26'])
+    expect(stored(13, 4, 18)).toBe(0.8999999999999999)
+    // Asked as every song rule now asks it, no mix of notes is read against the rule, on the mark or a note short of it.
+    expect(mixesWhere((p, g, t) => reachesMark(stored(p, g, t), SONG_LEVEL_UP_ACCURACY) !== reaches(90, p, g, t))).toEqual([])
+    expect(reachesMark(stored(13, 4, 18), SONG_LEVEL_UP_ACCURACY)).toBe(true)
+    expect(reachesMark(stored(13, 3, 18), SONG_LEVEL_UP_ACCURACY)).toBe(false)
   })
 
   it('the marks the Coach reads a run by have no such count either: clean, rough, and the two a song is held to', () => {
@@ -708,8 +722,9 @@ describe('checks for another instrument: the options set the pace, the length, t
     for (const t of tasks) expect(t.passCriteria).toEqual({ minAccuracy: 0.8, maxMedianMs: 10000, maxStdevMs: 10000 })
     expect(VOICE_CHECK_OPTIONS.criteria).toEqual(VOICE_TEST_PASS)
     // A tempo skill may name its tempo; a step skill names its step; a song has one speed, so none is named.
-    expect(tasks.map((t) => t.instructions)).toEqual(['Sing Step up and down at 70 bpm.', 'Sing Hold a note steady: 6 beats.', 'Sing Hot Cross Buns at Level 3.'])
-    for (const t of tasks) expect(`${t.title} ${t.instructions}`).not.toMatch(/\b(play|played|guitar|strings?|speed|wrong|failed)\b/i)
+    // The level of the song is named as the song page names it, not by a number.
+    expect(tasks.map((t) => t.instructions)).toEqual(['Sing Step up and down at 70 bpm.', 'Sing Hold a note steady: 6 beats.', 'Sing Hot Cross Buns: Whole tune.'])
+    for (const t of tasks) expect(`${t.title} ${t.instructions}`).not.toMatch(/\b(play|played|guitar|strings?|speed|level \d|wrong|failed)\b/i)
     // The pass marks are copies: changing one task does not change the options or the next task.
     tasks[0].passCriteria.minAccuracy = 0
     expect(VOICE_TEST_PASS.minAccuracy).toBe(0.8)
@@ -731,6 +746,15 @@ describe('checks for another instrument: the options set the pace, the length, t
       for (const t of sungTasks()) expect(t.title).not.toMatch(NOT_A_SINGERS)
     })
 
+    it('asks for the song by the name of its level too: "Sing Hot Cross Buns: Whole tune."', () => {
+      // The sentence under the title read "at Level 3" while the title and the report said "Whole tune".
+      const song = sungTasks()[2]
+      expect(song.instructions).toBe('Sing Hot Cross Buns: Whole tune.')
+      for (const t of sungTasks()) expect(t.instructions).not.toMatch(NOT_A_SINGERS)
+      // The level the sentence names is the level the task is sung on.
+      expect(VOICE_LEVELS[song.params.level as number].name).toBe('Whole tune')
+    })
+
     it('knows every level of a song to sing by the name the song page gives it', () => {
       const song = VOICE_CHECK_OPTIONS.copy?.song
       expect(song).toBeDefined()
@@ -738,6 +762,15 @@ describe('checks for another instrument: the options set the pace, the length, t
       // A level that is no level of a song to sing is still a title, never "undefined".
       expect(song!('Ode to Joy', 9)).toBe('Ode to Joy')
       expect(song!('Ode to Joy', -1)).toBe('Ode to Joy')
+      // The sentence that asks for the song takes the names from the same place.
+      const ask = VOICE_CHECK_OPTIONS.copy?.songInstructions
+      expect(ask).toBeDefined()
+      expect(VOICE_LEVELS.map((_, index) => ask!('Sing', 'Ode to Joy', index, false))).toEqual(VOICE_LEVELS.map((level) => `Sing Ode to Joy: ${level.name}.`))
+      expect(ask!('Sing', 'Ode to Joy', 9, false)).toBe('Sing Ode to Joy.')
+      expect(ask!('Sing', 'Ode to Joy', -1, false)).toBe('Sing Ode to Joy.')
+      expect(ask!('Sing', 'Ode to Joy', 1.5, false)).toBe('Sing Ode to Joy.')
+      // A song to sing has one speed: nothing is said about speed, whatever is handed in.
+      expect(ask!('Sing', 'Ode to Joy', 2, true)).toBe('Sing Ode to Joy: Whole tune.')
     })
 
     it('reports in plain words: "Check: 2 of 3 done well", and a line for each task', () => {
@@ -756,8 +789,11 @@ describe('checks for another instrument: the options set the pace, the length, t
     it('changes nothing but words: the same tasks, results and ratings as with the guitar\'s words', () => {
       const plainWords = { ...VOICE_CHECK_OPTIONS, copy: undefined }
       const unworded = checkpointTasks(singer(states), voice, [tune], NOW, 'voice.pitch.steps', plainWords)
-      const strip = (tasks: { title: string }[]) => tasks.map(({ title: _title, ...rest }) => rest)
+      const strip = (tasks: { title: string; instructions: string }[]) => tasks.map(({ title: _title, instructions: _instructions, ...rest }) => rest)
       expect(strip(sungTasks())).toEqual(strip(unworded))
+      // Of the sentences only the song's is worded: an exercise is asked for as the options without words ask for it.
+      expect(sungTasks().slice(0, 2).map((t) => t.instructions)).toEqual(unworded.slice(0, 2).map((t) => t.instructions))
+      expect(unworded[2].instructions).toBe('Sing Hot Cross Buns at Level 3.')
       const apply = (s: SkillState): SkillState => ({ ...s, rating: s.rating + 2 })
       const worded = applyTestResults(singer(states), 'checkpoint', sungTasks(), outcome(sungTasks()), voice, apply, NOW, VOICE_CHECK_OPTIONS)
       const bare = applyTestResults(singer(states), 'checkpoint', unworded, outcome(unworded), voice, apply, NOW)
@@ -777,6 +813,21 @@ describe('checks for another instrument: the options set the pace, the length, t
       expect(applyTestResults(singer(states), 'checkpoint', tasks, outcome(tasks), voice, (s) => s, NOW, {}).report).toEqual(weekly.report)
       const oneWord = checkpointTasks(singer(states), voice, [tune], NOW, 'voice.pitch.steps', { copy: { focus: (name) => `Now: ${name}` } })
       expect(oneWord.map((t) => t.title)).toEqual(['Now: Step up and down', 'Retention: Hold a note steady', 'Stretch: Hot Cross Buns (Level 3)'])
+    })
+
+    it('leaves the sentence that asks for a song letter for letter too, with the verb and the speeds the options name', () => {
+      const ask = (options?: Parameters<typeof checkpointTasks>[5]) => checkpointTasks(singer(states), voice, [tune], NOW, 'voice.pitch.steps', options)[2].instructions
+      expect(ask()).toBe('Play Hot Cross Buns at Level 3, full speed.')
+      expect(ask({})).toBe('Play Hot Cross Buns at Level 3, full speed.')
+      expect(ask({ copy: {} })).toBe('Play Hot Cross Buns at Level 3, full speed.')
+      expect(ask({ copy: { songInstructions: undefined } })).toBe('Play Hot Cross Buns at Level 3, full speed.')
+      expect(ask({ verb: 'Sing', songsHaveSpeeds: false })).toBe('Sing Hot Cross Buns at Level 3.')
+      expect(ask({ verb: 'Strum' })).toBe('Strum Hot Cross Buns at Level 3, full speed.')
+      // Words that are given are told the verb, the song, the level as an index, and whether it is at full speed.
+      const told: unknown[][] = []
+      expect(ask({ verb: 'Hum', copy: { songInstructions: (...args) => (told.push(args), 'Hum it.') } })).toBe('Hum it.')
+      expect(ask({ songsHaveSpeeds: false, copy: { songInstructions: (...args) => (told.push(args), '') } })).toBe('')
+      expect(told).toEqual([['Hum', 'Hot Cross Buns', 2, true], ['Play', 'Hot Cross Buns', 2, false]])
     })
   })
 

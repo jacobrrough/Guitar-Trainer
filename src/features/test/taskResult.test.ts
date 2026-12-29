@@ -10,8 +10,6 @@ import type { AttemptResult, LearnerModel, SkillDef, SkillState, TestRecord, Tes
 import { VOICE_SKILLS } from '../../training/voiceSkills'
 import { voiceResultCopy } from '../play/voice/voiceCopy'
 import type { NoteReason, VoiceScoreSummary } from '../play/voice/voiceTracker'
-import { RatingChart } from '../progress/RatingChart'
-import { SkillDetails, SkillMap } from '../progress/SkillMap'
 import { TaskCard, TaskIntro, TaskResultCard } from './TaskIntro'
 import { TestReportView } from './TestReportView'
 import {
@@ -134,7 +132,7 @@ const voiceSkill = (id: string) => VOICE_SKILLS.find((s) => s.id === id) as Skil
 const HOLD = voiceSkill('voice.pitch.hold')
 const STEPS = voiceSkill('voice.pitch.steps')
 
-/** Tasks as `checkpointTasks` writes them: a guitar drill, a guitar song, and the three kinds a singer gets. */
+/** Tasks as `checkpointTasks` writes them: a guitar drill, a guitar song, and the three kinds a singer gets (titled by what is sung). */
 const GUITAR_TASK: TestTask = {
   id: 'checkpoint-01',
   title: `Focus: ${SKILLS[0].name}`,
@@ -156,7 +154,7 @@ const GUITAR_SONG: TestTask = {
 }
 const SUNG_STEP: TestTask = {
   id: 'checkpoint-01',
-  title: `Focus: ${HOLD.name}`,
+  title: HOLD.name,
   instructions: `Sing ${HOLD.name}: 6 beats.`,
   skillIds: [HOLD.id],
   generatorId: 'voiceHold',
@@ -167,7 +165,7 @@ const SUNG_STEP: TestTask = {
 const SUNG_TEMPO: TestTask = {
   ...SUNG_STEP,
   id: 'checkpoint-02',
-  title: `Retention: ${STEPS.name}`,
+  title: STEPS.name,
   instructions: `Sing ${STEPS.name} at 66 bpm.`,
   skillIds: [STEPS.id],
   generatorId: 'voicePattern',
@@ -176,8 +174,8 @@ const SUNG_TEMPO: TestTask = {
 const SUNG_SONG: TestTask = {
   ...SUNG_STEP,
   id: 'checkpoint-03',
-  title: 'Stretch: Mary Had a Little Lamb (Level 3)',
-  instructions: 'Sing Mary Had a Little Lamb at Level 3.',
+  title: 'Mary Had a Little Lamb (Whole tune)',
+  instructions: 'Sing Mary Had a Little Lamb: Whole tune.',
   skillIds: [],
   generatorId: 'song',
   params: { tempo: 100, bars: 0, songId: 7, level: 2 },
@@ -598,7 +596,7 @@ describe('a sung task: what is said after it', () => {
     }
     expect(missed).toEqual([])
     const r = sung({ perfects: 0, goods: 43, misses: 0, total: 43 })
-    expect(drawn(r, meetsCriteria(VOICE_TEST_PASS, r))).toEqual(['Task result', `Focus: ${HOLD.name}`, 'Passed', 'on target', 'You were on the note for 43 of 43 notes.', 'Next'])
+    expect(drawn(r, meetsCriteria(VOICE_TEST_PASS, r))).toEqual(['Task result', HOLD.name, 'Done well', 'on target', 'You were on the note for 43 of 43 notes.', 'Next'])
   })
 
   it('the card and the verdict agree on the notes for every mix of them up to 200, at the sung mark and at the guitar\'s', () => {
@@ -643,7 +641,7 @@ describe('a sung task: what is said after it', () => {
     const text = drawn(sung({ perfects: 5, goods: 0, misses: 3 }), false, 'A little under the note. Think a bit higher and try again.')
     expect(text).toEqual([
       'Task result',
-      `Focus: ${HOLD.name}`,
+      HOLD.name,
       'Not yet',
       verdictBadge(['accuracy'], 'voice'),
       'You were on the note for 5 of 8 notes.',
@@ -655,8 +653,27 @@ describe('a sung task: what is said after it', () => {
 
   it('a passed sung task shows the count and nothing about time', () => {
     const text = drawn(sung(), true)
-    expect(text).toEqual(['Task result', `Focus: ${HOLD.name}`, 'Passed', 'on target', 'You were on the note for 8 of 8 notes.', 'Next'])
+    expect(text).toEqual(['Task result', HOLD.name, 'Done well', 'on target', 'You were on the note for 8 of 8 notes.', 'Next'])
     expect(text.join(' ')).not.toMatch(/\bms\b|%|Timing|Spread|Accuracy/)
+  })
+
+  it('says "Done well" where the guitar card says "Passed": the report after it says "done well" too', () => {
+    expect(checkWords('voice').verdict(true)).toBe('Done well')
+    expect(checkWords('voice').verdict(false)).toBe('Not yet')
+    expect(drawn(sung(), true)).not.toContain('Passed')
+    expect(drawn(sung({ perfects: 5, misses: 3 }), false)[2]).toBe('Not yet')
+    // The guitar card, named or not, keeps its word.
+    expect(checkWords().verdict(true)).toBe('Passed')
+    expect(checkWords('guitar').verdict(false)).toBe('Not yet')
+    const guitar = textOf(renderToStaticMarkup(createElement(TaskResultCard, { task: GUITAR_TASK, passed: true, result: result(), last: false, onNext: noop, instrument: 'guitar' })))
+    expect(guitar[2]).toBe('Passed')
+  })
+
+  it('no card of a sung task, before or after it, says "passed", "Level 3" or "checkpoint"', () => {
+    const before = [SUNG_STEP, SUNG_TEMPO, SUNG_SONG].flatMap((task) => textOf(renderToStaticMarkup(createElement(TaskCard, { task, position: 1, total: 3, onPlay: noop, instrument: 'voice' }))))
+    const after = [true, false].flatMap((passed) => textOf(renderToStaticMarkup(createElement(TaskResultCard, { task: SUNG_SONG, passed, result: sung(passed ? {} : { perfects: 2, misses: 6 }), last: true, onNext: noop, instrument: 'voice' }))))
+    expect(before).toContain('Sing Mary Had a Little Lamb: Whole tune.')
+    for (const line of [...before, ...after]) expect(line).not.toMatch(/\b(passed|level \d|checkpoint|focus|retention|stretch)\b/i)
   })
 
   describe('the tip under it', () => {
@@ -686,7 +703,7 @@ describe('a sung task: what is said after it', () => {
       expect(sungTaskTip(under)).toBe('A little under the note. Think a bit higher.')
       // On the card of a task that went well: seven notes of eight, and nothing to do over.
       const card = drawn(sung({ perfects: 7, misses: 1 }), true, sungTaskTip(under))
-      expect(card).toEqual(['Task result', `Focus: ${HOLD.name}`, 'Passed', 'on target', 'You were on the note for 7 of 8 notes.', 'A little under the note. Think a bit higher.', 'Next'])
+      expect(card).toEqual(['Task result', HOLD.name, 'Done well', 'on target', 'You were on the note for 7 of 8 notes.', 'A little under the note. Think a bit higher.', 'Next'])
       for (const run of [heard({ silent: 2 }), heard({ low: 2 }), heard({ high: 2 }), heard({ unsteady: 2 }), heard({ slid: 4 }), heard({}, -1), heard({}, 1)]) {
         expect(sungTaskTip(run)).not.toBeNull()
         expect(sungTaskTip(run)).not.toMatch(/\bagain\b|another go|once more/i)
@@ -785,6 +802,8 @@ describe('every word of a sung check', () => {
       words.moved(true),
       words.moved(false),
       words.nextFocus,
+      words.verdict(true),
+      words.verdict(false),
       passRuleText(VOICE_TEST_PASS, 'voice'),
     ]
     for (const line of said) {
@@ -792,127 +811,5 @@ describe('every word of a sung check', () => {
       expect(line).not.toMatch(NO_USE_TO_A_BEGINNER)
       expect(line).not.toMatch(/\btest\b/i)
     }
-  })
-})
-
-/**
- * The line under a skill on the Progress page (../progress/RatingChart.tsx, and SkillDetails and the
- * map in ../progress/SkillMap.tsx). The other cases of those two files are in
- * ../progress/progressStats.test.ts; these came with the chart that has no numbers and are held here,
- * beside the other screens that are drawn for a singer and read back.
- */
-describe('the line under a skill on Progress, where the numbers are left out', () => {
-  const DAY = 86_400_000
-  const NOW = new Date(2026, 10, 11, 12).getTime()
-  const series = [
-    { at: NOW - 3 * DAY, rating: 41 },
-    { at: NOW - 2 * DAY, rating: 52.4 },
-    { at: NOW - DAY, rating: 63 },
-  ]
-  const chart = (props: Partial<Parameters<typeof RatingChart>[0]> = {}) => renderToStaticMarkup(createElement(RatingChart, { series, ...props }))
-  const details = (props: Partial<Parameters<typeof SkillDetails>[0]> = {}) => renderToStaticMarkup(createElement(SkillDetails, { skill: { description: 'Hold one note.', tips: [] }, series, ...props }))
-  /** The chart alone, without the words above it: the one drawing that is a picture with a label (the icons of the map are not). */
-  const svgOf = (html: string) => /<svg[^>]*role="img"[\s\S]*?<\/svg>/.exec(html)?.[0] ?? ''
-  /** What can be read off a drawing: its text, and its label for a screen reader. Not the numbers its shapes are placed by. */
-  const readable = (html: string) => [...textOf(svgOf(html)), ...[...svgOf(html).matchAll(/aria-label="([^"]*)"/g)].map((m) => m[1])]
-  const line = (html: string) => /<polyline points="([^"]*)"/.exec(html)?.[1]
-  const label = (html: string) => /aria-label="([^"]*)"/.exec(svgOf(html))?.[1]
-
-  it('is the same line, with no number on it and none in what a screen reader is told', () => {
-    const plain = chart({ plain: true })
-    expect(line(plain)).toBeTruthy()
-    expect(line(plain)).toBe(line(chart()))
-    const read = readable(plain)
-    // It still says what it is: a drawing without a label is nothing to a screen reader.
-    expect(label(plain)).toBeTruthy()
-    for (const piece of read) {
-      expect(piece).not.toMatch(/\d/)
-      expect(piece).not.toMatch(NO_USE_TO_A_BEGINNER)
-      expect(piece).not.toMatch(/score|%|\bdata\b/i)
-      expect(piece).not.toMatch(NOT_FOR_A_SINGER)
-    }
-    // The numbered chart is told apart by exactly these: the three marks of its grid and the two ends of the line.
-    expect(readable(chart()).filter((piece) => /\d/.test(piece)).length).toBeGreaterThanOrEqual(4)
-  })
-
-  it('says in words which way the skill has gone, kindly either way', () => {
-    const from = (first: number, last: number) => label(chart({ plain: true, series: [{ at: 1, rating: first }, { at: 2, rating: last }] })) ?? ''
-    expect(from(41, 63)).toMatch(/stronger/)
-    expect(from(63, 41)).not.toMatch(/stronger/)
-    expect(from(63, 41)).toMatch(/a little more practice/)
-    expect(from(50, 50)).toMatch(/about where it was/)
-    // Less than a whole point either way is no move worth a word.
-    expect(from(50, 50.3)).toBe(from(50, 50))
-    for (const said of [from(41, 63), from(63, 41), from(50, 50)]) {
-      expect(said).not.toMatch(/\d|worse|dropped|lost|bad\b|fell/i)
-      expect(said).toMatch(/\.$/)
-    }
-  })
-
-  it('a move is a whole point between the two ends of the line, not two numbers that happen to round apart', () => {
-    const from = (first: number, last: number) => label(chart({ plain: true, series: [{ at: 1, rating: first }, { at: 2, rating: last }] })) ?? ''
-    const still = from(50, 50)
-    // A fifth of a point apart, on either side of a half: rounded one by one they read 50 and 51.
-    expect(from(50.4, 50.6)).toBe(still)
-    expect(from(50.6, 50.4)).toBe(still)
-    // Nine tenths of a point is no move either; a whole one is, up or down.
-    expect(from(50.5, 51.4)).toBe(still)
-    expect(from(50.5, 51.5)).toMatch(/stronger/)
-    expect(from(51.5, 50.5)).toMatch(/a little more practice/)
-    // What lies between the two ends does not change which way it went.
-    const dipped = label(chart({ plain: true, series: [{ at: 1, rating: 40 }, { at: 2, rating: 20 }, { at: 3, rating: 46 }] }))
-    expect(dipped).toBe(from(40, 46))
-  })
-
-  it('draws ratings that are off the scale without a number, as any other: the line stops at the edge', () => {
-    const wild = chart({ plain: true, series: [{ at: 1, rating: -20 }, { at: 2, rating: 250 }] })
-    expect(line(wild)).toBe(line(chart({ plain: true, series: [{ at: 1, rating: 0 }, { at: 2, rating: 100 }] })))
-    for (const piece of readable(wild)) expect(piece).not.toMatch(/\d/)
-    // Two runs in the same moment: one place on the line, and still nothing to read a number from.
-    const atOnce = chart({ plain: true, series: [{ at: 5, rating: 30 }, { at: 5, rating: 31 }] })
-    expect(line(atOnce)).toBeTruthy()
-    expect(line(atOnce)).not.toMatch(/NaN|Infinity/)
-    for (const piece of readable(atOnce)) expect(piece).not.toMatch(/\d/)
-  })
-
-  it('says nothing at all where there is too little to draw a line from', () => {
-    expect(chart({ plain: true, series: [] })).toBe('')
-    expect(chart({ plain: true, series: series.slice(0, 1) })).toBe('')
-  })
-
-  it('leaves the chart with its numbers exactly as it was, asked for nothing or told it is not plain', () => {
-    const html = chart()
-    expect(html).toContain('aria-label="Rating over time, from 41 to 63"')
-    expect(textOf(html).slice(0, 3)).toEqual(['50', '75', '90'])
-    expect(textOf(html)).toHaveLength(5)
-    expect(chart({ plain: false })).toBe(html)
-    expect(chart({ series: [] })).toBe('<p class="text-xs text-muted">Not enough data yet</p>')
-  })
-
-  it('under a skill it is drawn where it is asked for in place of the scores, and never a number with it', () => {
-    const plain = details({ scores: false, plainChart: true })
-    expect(svgOf(plain)).toBe(chart({ plain: true }))
-    expect(plain).toContain('Hold one note.')
-    // Asking for it changes nothing where the scores are shown: the chart there is the one with its numbers.
-    expect(details({ plainChart: true })).toBe(details())
-    expect(svgOf(details())).toBe(chart())
-    // And leaving the scores out without asking for it is the words alone, as before.
-    expect(svgOf(details({ scores: false }))).toBe('')
-  })
-
-  it('the map asks for it for every skill it draws without a score', () => {
-    const hold = HOLD
-    const model: LearnerModel = { skills: { [hold.id]: { skillId: hold.id, rating: 63, confidence: 3, tempoCeiling: 0, ease: 2.3, intervalDays: 0, plateauStep: 0, attempts: 4, step: 1 } }, songItems: {}, profile: { id: 2, goals: [], dailyMinutes: 20, startedAt: 0, streak: 0, longestStreak: 0, sessionsSinceTest: 0 } }
-    const map = (props: Partial<Parameters<typeof SkillMap>[0]> = {}) =>
-      renderToStaticMarkup(createElement(SkillMap, { model, now: NOW, onPin: noop, seriesFor: (id: string) => (id === hold.id ? series : []), taughtSkillIds: [], skills: VOICE_SKILLS, course: [], openSkillId: hold.id, ...props }))
-    // A singer in plain mode: the line, and nothing to read a number from.
-    const plain = map({ scores: false })
-    expect(svgOf(plain)).toBe(chart({ plain: true }))
-    expect(plain).toContain(hold.description)
-    // With the scores on the map (the guitar, and a singer who asked for the numbers) it is the chart as it always was.
-    expect(svgOf(map())).toBe(chart())
-    // No skill is open unless one is named, as before.
-    expect(svgOf(map({ scores: false, openSkillId: undefined }))).toBe('')
-    expect(map({ scores: false, openSkillId: undefined })).not.toContain(hold.description)
   })
 })

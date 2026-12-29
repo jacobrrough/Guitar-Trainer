@@ -4,6 +4,7 @@ import { db } from '../db/db'
 import { listMilestones, milestonesSince, recordMilestones } from './milestoneStore'
 import { bandMilestone, skillMilestones, songMilestone, stepMilestone, streakMilestone, tempoMilestone, testMilestone, unlockMilestones } from './milestones'
 import { newSkillState } from './learner'
+import { attemptPerformance } from './performance'
 import { SKILLS } from './skills'
 import type { Attempt, SkillDef, SkillState, SongItemState, TestRecord } from './types'
 
@@ -98,6 +99,54 @@ describe('songMilestone', () => {
   })
 })
 
+describe('the song milestone and the last digit of a sum', () => {
+  // The best accuracy of a level is the Coach's (perfects + 0.8 x goods) / notes of its best run. Four
+  // fifths cannot be written exactly in floating point: a run that is exactly nine tenths can come out
+  // as 0.8999999999999999.
+  const best = (perfects: number, goods: number, total: number): number =>
+    attemptPerformance({ perfects, goods, misses: total - perfects - goods, total, timingMedianMs: 0, timingStdevMs: 0, coverage: 1, durationSec: 30, playedTempo: 100, targetTempo: 100, speed: 1 }).acc
+
+  it('a level whose best run is exactly nine tenths is mastered, though its sum comes out a digit under', () => {
+    // 13 clean notes, 4 only just and 1 not, of 18; and 9 clean with 9 only just.
+    expect(best(13, 4, 18)).toBeLessThan(0.9)
+    expect(best(9, 9, 18)).toBeLessThan(0.9)
+    expect(songMilestone('Demo', item(0.8), item(best(13, 4, 18)), NOW)).toMatchObject({ key: 'song:3:1', title: 'Demo · Level 2 mastered', detail: 'You reached 90% accuracy on level 2.' })
+    expect(songMilestone('Demo', null, item(best(9, 9, 18)), NOW)?.key).toBe('song:3:1')
+    expect(songMilestone('Hot Cross Buns', item(0.8), item(best(13, 4, 18)), NOW, 'voice')?.key).toBe('song:3:1')
+    // One of the notes that only just counted is missed instead: really under the mark.
+    expect(songMilestone('Demo', item(0.8), item(best(13, 3, 18)), NOW)).toBeNull()
+  })
+
+  it('a best that is no number announces nothing', () => {
+    expect(songMilestone('Demo', item(0.5), item(Number.NaN), NOW)).toBeNull()
+    expect(songMilestone('Demo', null, item(Number.NaN), NOW, 'voice')).toBeNull()
+    // And it was not "mastered then": the first real best at nine tenths is announced.
+    expect(songMilestone('Demo', item(Number.NaN), item(0.95), NOW)?.key).toBe('song:3:1')
+  })
+
+  it('and is not announced again: a best that stood at nine tenths in that way was mastered then', () => {
+    expect(songMilestone('Demo', item(best(13, 4, 18)), item(0.95), NOW)).toBeNull()
+    expect(songMilestone('Demo', item(best(9, 9, 18)), item(1), NOW, 'voice')).toBeNull()
+  })
+
+  it('for every mix of perfect, good and missed notes up to 200 a level is mastered exactly when 10 x perfects + 8 x goods reach 9 x notes', () => {
+    const off: string[] = []
+    for (let total = 1; total <= 200; total++) {
+      for (let goods = 0; goods <= total; goods++) {
+        for (let perfects = 0; perfects + goods <= total; perfects++) {
+          const inWholeNumbers = 10 * perfects + 8 * goods >= 9 * total
+          const reached = item(best(perfects, goods, total))
+          // Reached from below it is announced; and a level that stood there before is not announced by a better run.
+          const announced = songMilestone('Demo', item(0.5), reached, NOW) !== null
+          const again = songMilestone('Demo', reached, item(1), NOW) !== null
+          if ((announced !== inWholeNumbers || again === inWholeNumbers) && off.length < 5) off.push(`${perfects}+${goods}/${total}`)
+        }
+      }
+    }
+    expect(off).toEqual([])
+  })
+})
+
 describe('testMilestone', () => {
   const attempt = {} as Attempt
   function record(passed: boolean[]): TestRecord {
@@ -117,6 +166,26 @@ describe('testMilestone', () => {
   it('is null with a failure or no results', () => {
     expect(testMilestone(record([true, false]), NOW)).toBeNull()
     expect(testMilestone(record([]), NOW)).toBeNull()
+  })
+  it('reads for the guitar as it always did, named or not', () => {
+    const m = testMilestone(record([true, true]), NOW)
+    expect(m).toEqual({ at: NOW, type: 'test', title: 'Checkpoint test passed', detail: 'You passed all 2 tasks.', value: 2, key: 'test:checkpoint:2026-11-08' })
+    expect(testMilestone(record([true, true]), NOW, 'guitar')).toEqual(m)
+    expect(testMilestone(record([true]), NOW)?.detail).toBe('You passed all 1 tasks.')
+  })
+  it('tells a singer that the weekly check went well: other words, the same key, kind and count', () => {
+    // The report beside it says "Check: 2 of 2 done well", so "Checkpoint test passed" would be the guitar talking.
+    const sung = testMilestone(record([true, true]), NOW, 'voice')
+    expect(sung).toEqual({ ...testMilestone(record([true, true]), NOW), title: 'Your weekly check went well', detail: 'You did all 2 tasks well.' })
+    // A check of one task does not say "all 1 tasks".
+    expect(testMilestone(record([true]), NOW, 'voice')).toMatchObject({ detail: 'You did its one task well.', value: 1 })
+    for (const passed of [[true], [true, true], [true, true, true]]) {
+      const m = testMilestone(record(passed), NOW, 'voice')
+      expect(`${m?.title} ${m?.detail}`).not.toMatch(/\b(checkpoint|test|passed|play\w*|guitar|wrong|fail\w*)\b/i)
+    }
+    // When there is nothing to announce there is nothing for a singer either.
+    expect(testMilestone(record([true, false]), NOW, 'voice')).toBeNull()
+    expect(testMilestone(record([]), NOW, 'voice')).toBeNull()
   })
 })
 
